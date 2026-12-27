@@ -18,6 +18,7 @@ import { planLanggraph } from "./sources/langgraph.js";
 import { planLetta, planLettaFolder } from "./sources/letta.js";
 import { planMem0 } from "./sources/mem0.js";
 import { planMemos, planMemosFolder } from "./sources/memos.js";
+import { planOpenwebui } from "./sources/openwebui.js";
 import { planSupermemory } from "./sources/supermemory.js";
 import { planGraphiti, planZep, planZepFiles, zepOwnerMap } from "./sources/zep.js";
 
@@ -85,13 +86,14 @@ export {
   planMem0,
   planMemos,
   planMemosFolder,
+  planOpenwebui,
   planSupermemory,
   planZep,
   planZepFiles,
   zepOwnerMap,
 };
 
-export const SOURCES: readonly Source[] = ["mem0", "zep", "graphiti", "letta", "hindsight", "chatgpt", "claude", "claude-code", "langgraph", "memos", "supermemory", "cognee", "markdown", "generic"];
+export const SOURCES: readonly Source[] = ["mem0", "zep", "graphiti", "letta", "hindsight", "chatgpt", "claude", "claude-code", "openwebui", "langgraph", "memos", "supermemory", "cognee", "markdown", "generic"];
 
 /**
  * Reads one parsed export file. `name` (the file's name) stands in for a thread or agent id the file does not carry.
@@ -119,6 +121,8 @@ export function planExport(
       return planClaude(root);
     case "claude-code":
       throw new Error("claude-code reads folders, not a parsed file: use planInputs, or planClaudeCodeInputs.");
+    case "openwebui":
+      return planOpenwebui(root);
     case "langgraph":
       return planLanggraph(root, options);
     case "memos":

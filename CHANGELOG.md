@@ -25,10 +25,13 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Added
 
+- CLI: `mirabase pull --dry-run` lists the files that would be downloaded and prints the summary (or one JSON object
+  with `--json`) without downloading content, creating directories, changing files or writing `.mirabase-pull.json`.
 - Go SDK: `Entries.Diff` and `Files.Diff` compare two versions of a file (`VersionDiff`).
 - Python integrations: the unpublished `mirabase-agent-framework` package recalls context from a pinned Space before Microsoft Agent Framework calls the model.
 - Examples: `examples/subagent-handoff` uses hooks and one script with no dependencies to save Claude Code and Codex subagent reports in one Space and pass them to the next subagent. `examples/langgraph-to-openai-agents` hands work from a LangGraph agent to an OpenAI Agents SDK agent and sends the plan back when the research it was based on changes. Neither needs an engine or a key to try.
 - MCP: a Zed host guide and a `settings.json` fragment under `integrations/mcp/hosts/zed/`. Zed does not expand environment variables in headers, so the guide keeps the key in your own Zed settings, never in a project's `.zed/settings.json`.
+- `@mirabase/migrate` reads the chat export of Open WebUI (`openwebui`, or `open-webui`): each chat becomes a conversation under its user, on the branch being shown, and attachments whose text is in the export become text Entries. Other branches, reasoning, tool calls and system prompts are left out and counted in the plan.
 
 ### Changed
 
@@ -52,9 +55,18 @@ Template for each release. Keep the headings in this order and leave out the emp
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
   step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports
   the full sentence as a new memory, and a cut one saved earlier stays until you forget it.
+- Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
+  metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
+  from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
+- Parser version 6 → 7 (`PARSER_VERSION` in `@mirabase/document-parsing`), for text files saved as windows-1252 ("ANSI"
+  on Windows) without a declared charset. When the only non-ASCII characters were apostrophes, bullets or letters next to
+  ASCII letters, the file could be read as Shift_JIS or Big5, so `don’t` was stored and searched as `don稚`. Existing
+  files keep their old text until their content changes or they are reprocessed with
+  `POST /v2/entries/{entry_id}/reprocess`, which can make model calls (see
+  [Upgrading](docs/self-hosting.md#upgrading)).
 
 ## [0.12.0] - 2026-12-26
 
