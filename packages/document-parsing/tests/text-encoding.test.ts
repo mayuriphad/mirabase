@@ -80,6 +80,18 @@ describe("legacy encodings without a BOM are not silently stored as garbage", ()
     expect(decodeTextFile(file([0x41, 0xab, 0xac, ...Buffer.from(" blood")]))).toBe("A型 blood")
   })
 
+  test("a Shift_JIS kanji that starts with the byte of an apostrophe is not taken by windows-1252", () => {
+    // `中` is 92 86, and 0x92 alone is `’` in windows-1252.
+    for (const [bytes, text] of [
+      [[0x92, 0x86, ...Buffer.from("test")], "中test"],
+      [[0x78, 0x92, 0x86, 0x79], "x中y"],
+    ] as const) {
+      const decoded = decodeTextBytes(file([...bytes]))
+      expect(decoded.text).toBe(text)
+      expect(decoded.encoding).toBe("shift_jis")
+    }
+  })
+
   test("GBK with full-width punctuation still decodes as gbk", () => {
     // GBK bytes of `会议纪要：明天下午三点开会，请准时参加。`.
     const meeting = [

@@ -169,6 +169,8 @@ const MIN_SPACED_GAP_RATIO = 0.5
 // Latin-script text: at least this share of the runs of high bytes sit where a Western letter or mark does.
 const MIN_LATIN_RUN_RATIO = 0.9
 const RIGHT_SINGLE_QUOTE = 0x92
+const CAPITAL_OE = 0x8c
+const SMALL_OE = 0x9c
 
 function inRange(value: number, [low, high]: ByteRange): boolean {
   return value >= low && value <= high
@@ -234,10 +236,16 @@ function isAsciiLetter(byte: number | undefined): boolean {
   return byte !== undefined && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a))
 }
 
+/** An accented or other non-ASCII letter of windows-1252: 0xC0 and up, and `Œ` and `œ`. */
+function isWesternLetter(byte: number | undefined): boolean {
+  return byte !== undefined && (byte >= 0xc0 || byte === CAPITAL_OE || byte === SMALL_OE)
+}
+
 /**
  * Whether the high bytes sit as in Latin-script text: one alone (or an apostrophe and an accented letter, `d’âge`),
  * either inside a word (`don’t`) or before a word (`•item`, `¿Como`). High bytes one ASCII byte apart do not count:
- * they are double-byte characters in a row (`テスト` in Shift_JIS).
+ * they are double-byte characters in a row (`テスト` in Shift_JIS). The limit of the rule: a lone double-byte character
+ * whose second byte is an ASCII letter can look the same, so the Shift_JIS text `3年B組` is read as windows-1252 on a tie.
  */
 function looksLatinScript(bytes: Uint8Array): boolean {
   const limit = Math.min(bytes.length, SCORE_SCAN_BYTES)
@@ -254,7 +262,9 @@ function looksLatinScript(bytes: Uint8Array): boolean {
     runs += 1
     const length = index - start
     const alone = (bytes[start - 2] ?? 0) < 0x80 && (bytes[index + 1] ?? 0) < 0x80
-    if (!alone || (length !== 1 && !(length === 2 && bytes[start] === RIGHT_SINGLE_QUOTE))) continue
+    // 0x92 also starts common Shift_JIS kanji (`中` is 92 86), so only a letter may follow the apostrophe.
+    const elided = length === 2 && bytes[start] === RIGHT_SINGLE_QUOTE && isWesternLetter(bytes[start + 1])
+    if (!alone || (length !== 1 && !elided)) continue
     if (isAsciiLetter(bytes[index]) && (isAsciiLetter(bytes[start - 1]) || isAsciiLetter(bytes[index + 1]))) latinRuns += 1
   }
   return runs > 0 && latinRuns / runs >= MIN_LATIN_RUN_RATIO
