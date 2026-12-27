@@ -52,6 +52,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
+- `@mirabase/migrate`: the `generic` source reads a `user_id`, `owner`, `session_id` or `conversation_id` that is a number.
+  Before, it passed over them, and the messages of all users became one conversation without a user.
 
 ## [0.12.0] - 2026-12-26
 

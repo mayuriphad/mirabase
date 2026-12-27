@@ -112,7 +112,7 @@ function classifyRows(list: readonly unknown[]): Detection | undefined {
   if (any((row) => typeof row.fact_type === "string" && typeof row.text === "string")) return sure("hindsight", "Hindsight memory list");
   if (any((row) => typeof row.fact === "string")) return guess("zep", "Zep facts");
   if (any((row) => typeof row.memory === "string")) return guess("mem0", "Mem0 memory list");
-  if (any((row) => typeof row.role === "string" && typeof row.content === "string" && typeof row.session_id === "string")) return guess("generic", "messages in the generic format");
+  if (any((row) => typeof row.role === "string" && typeof row.content === "string" && ["string", "number"].includes(typeof row.session_id))) return guess("generic", "messages in the generic format");
   if (any((row) => typeof row.role === "string" && typeof row.content === "string")) return guess("zep", "Zep messages");
   if (any((row) => typeof row.text === "string" || row.type === "document")) return guess("generic", "rows in the generic format");
   return undefined;

@@ -43,6 +43,11 @@ function rowsOf(root: unknown): unknown[] {
   throw new Error("Not a generic export: expected a JSON array or JSON Lines of messages, memories and documents.");
 }
 
+/** An id as text: a database often writes its ids as numbers. */
+function idText(value: unknown): string | undefined {
+  return typeof value === "number" ? String(value) : text(value);
+}
+
 function metaOf(row: Fields): Meta {
   const extra: Record<string, string> = {};
   if (isObject(row.metadata)) {
@@ -53,16 +58,12 @@ function metaOf(row: Fields): Meta {
     source_categories: [...strings(row.tags), ...strings(row.categories)],
     source_created_at: instant(row.created_at),
     source_updated_at: instant(row.updated_at),
-    source_session: text(row.session_id),
+    source_session: idText(row.session_id),
   });
 }
 
 function ownerOf(row: Fields): string | undefined {
-  return text(row.user_id) ?? text(row.owner);
-}
-
-function idOf(row: Fields): string | undefined {
-  return typeof row.id === "number" ? String(row.id) : text(row.id);
+  return idText(row.user_id) ?? idText(row.owner);
 }
 
 export function planGeneric(root: unknown, options: { name?: string | undefined } = {}): Plan {
@@ -75,13 +76,13 @@ export function planGeneric(root: unknown, options: { name?: string | undefined 
     if (role !== undefined && typeof row.content === "string") {
       const content = text(row.content);
       if (content === undefined) return skipped.add("empty");
-      const session = text(row.session_id) ?? text(row.conversation_id) ?? options.name ?? "default";
+      const session = idText(row.session_id) ?? idText(row.conversation_id) ?? options.name ?? "default";
       const owner = ownerOf(row);
       // Keyed by the user as well: a session id such as "1" is not unique across users.
       const group = `${owner ?? ""}\u0000${session}`;
       const entry = sessions.get(group) ?? { session, owner, messages: [] };
       const timestamp = instant(row.timestamp) ?? instant(row.created_at);
-      const id = idOf(row);
+      const id = idText(row.id);
       entry.messages.push({ role, content, ...(timestamp === undefined ? {} : { timestamp }), ...(id === undefined ? {} : { id }) });
       sessions.set(group, entry);
       return;
@@ -90,14 +91,14 @@ export function planGeneric(root: unknown, options: { name?: string | undefined 
       const body = text(row.text) ?? text(row.content);
       if (body === undefined) return skipped.add("empty");
       const title = text(row.title) ?? Array.from(body.trim().split("\n", 1)[0] ?? "").slice(0, 80).join("");
-      items.push(textItem("generic", idOf(row), title, body, { owner: ownerOf(row), occurredAt: instant(row.created_at), meta: metaOf(row) }));
+      items.push(textItem("generic", idText(row.id), title, body, { owner: ownerOf(row), occurredAt: instant(row.created_at), meta: metaOf(row) }));
       return;
     }
     const body = text(row.text) ?? text(row.memory) ?? text(row.content);
     if (body === undefined) return skipped.add(role === undefined ? "unknown_row" : "empty");
     const kind = text(row.kind);
     items.push(
-      statement("generic", idOf(row), body.trim(), {
+      statement("generic", idText(row.id), body.trim(), {
         owner: ownerOf(row),
         memoryKind: kind !== undefined && KINDS.has(kind) ? kind : "decision",
         occurredAt: instant(row.created_at),

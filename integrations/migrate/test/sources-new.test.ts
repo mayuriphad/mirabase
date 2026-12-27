@@ -1311,6 +1311,29 @@ describe("exports with colliding names, shared ids and revisions", () => {
     expect(load("generic", [write("one.jsonl", JSON.stringify(rows[0]))]).items).toMatchObject([{ sessionId: "generic-1" }]);
   });
 
+  test("keeps users and sessions apart when their ids are numbers", () => {
+    const rows = [
+      { role: "user", content: "I am Alice", session_id: 1, user_id: 7 },
+      { role: "user", content: "I am Bob", session_id: 1, user_id: 8 },
+      { role: "user", content: "Bob again", conversation_id: 2, user_id: 8 },
+      { text: "Alice likes tea", user_id: 7, session_id: 1 },
+      { text: "Bob likes tea", owner: 8 },
+    ];
+    const file = write("numbers.jsonl", rows.map((row) => JSON.stringify(row)).join("\n"));
+    const items = load("generic", [file]).items;
+    expect(items).toHaveLength(5);
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ owner: "7", sessionId: "generic-7-1", messages: [{ role: "user", content: "I am Alice" }] }),
+        expect.objectContaining({ owner: "8", sessionId: "generic-8-1", messages: [{ role: "user", content: "I am Bob" }] }),
+        expect.objectContaining({ owner: "8", sessionId: "generic-2", messages: [{ role: "user", content: "Bob again" }] }),
+        expect.objectContaining({ owner: "7", text: "Alice likes tea", meta: { source_session: "1" } }),
+        expect.objectContaining({ owner: "8", text: "Bob likes tea" }),
+      ]),
+    );
+    expect(detectSource({ path: write("chat.jsonl", JSON.stringify(rows[0])), kind: "file" })?.source).toBe("generic");
+  });
+
   test("files whose names collide once made safe, or differ only in case, are all kept", () => {
     const folder = join(dir, "notes");
     mkdirSync(folder);
