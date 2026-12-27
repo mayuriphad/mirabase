@@ -56,7 +56,7 @@ ChatGPT 和 Claude 的导出按其结构读取：读取器不认识的记录形�
 
 | 键 | 值 |
 | --- | --- |
-| `imported_from` | 来源：`mem0`、`zep`、`graphiti`、`letta`、`hindsight`、`chatgpt`、`claude`、`claude-code`、`langgraph`、`memos`、`supermemory`、`cognee`、`markdown`、`agents`、`generic` |
+| `imported_from` | 来源：`mem0`、`zep`、`graphiti`、`letta`、`hindsight`、`chatgpt`、`claude`、`claude-code`、`openwebui`、`langgraph`、`memos`、`supermemory`、`cognee`、`markdown`、`agents`、`generic` |
 | `source_id` | 这一项在来源中的 id |
 | `source_owner` | 它在来源中归属的用户、Agent、bank 或 group |
 | `source_agent`、`source_app`、`source_session` | 它所属的 Agent、应用，以及会话或运行 |

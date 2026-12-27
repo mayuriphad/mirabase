@@ -4,8 +4,8 @@
 [Comparisons and migration steps](https://mirabase.io/compare) · [Use cases](https://mirabase.io/use-cases)
 
 Migrate from Mem0, Zep, Graphiti, Letta, Hindsight, MemOS, LangGraph, LangMem, Supermemory, Cognee, ChatGPT,
-Claude, or Markdown folders and Obsidian vaults to Mirabase with one command: your memories, conversations and
-documents, with their owners, ids and times.
+Claude, Open WebUI, or Markdown folders and Obsidian vaults to Mirabase with one command: your memories,
+conversations and documents, with their owners, ids and times.
 
 [Mirabase](https://mirabase.io) gives your agents precise context. It is the Agentic Dropbox: files in, context out.
 Agents and people share one Space of versioned files, searchable knowledge and long-term memory. Search results, answers
@@ -50,13 +50,14 @@ to a file first.
 | Cognee | The folder its migration export writes (Open Memory Protocol or COGX) | Memories, episodes as conversations, current facts, documents |
 | ChatGPT | Settings, Data controls, Export data: the `.zip`, its folder, or `conversations.json`; a pasted list of saved memories as a `.txt` file ([below](#migrate-from-chatgpt-to-mirabase)) | Every conversation on the branch you last saw, with its dates; custom instructions as preferences |
 | Claude | Settings, Privacy, Export data: the `.zip`, its folder, or its JSON files ([below](#migrate-from-claude-to-mirabase)) | Every conversation on its newest branch, attachments' text, project documents and instructions, memory |
+| Open WebUI | Settings, Data Controls, Export Chats: the `.json` file ([below](#migrate-from-open-webui-to-mirabase)) | Every chat on the branch being shown, under its user, with its dates and tags; attachments' text when the file holds it |
 | Markdown folder or Obsidian vault | Pass the folder directly: `npx @mirabase/migrate markdown ~/Notes/MyVault` (`obsidian` also works, or omit the source for auto-detection). If a folder holds both `.obsidian/` and another product's export (such as a Letta memory folder opened in Obsidian), name that source explicitly (`letta`, `chatgpt`, `claude`). | Every `.md` and `.txt` note as a versioned file under `/imports/<folder>/`, with front matter preserved; hidden folders (`.obsidian/`, `.trash/`) are skipped |
 | Claude Code | The project folder (`./my-project`, with its `CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/`) and its auto-memory folder, `~/.claude/projects/<project>/memory` ([below](#migrate-from-claude-code-to-mirabase)) | Each of those Markdown files as a file, unchanged, under `/imports/claude-code/<project>/`; settings, credentials and session transcripts are never read |
 | All coding agents on this computer | Nothing to export: `npx @mirabase/migrate agents` ([below](#import-what-the-agents-on-your-computer-remember)) | One memory for each statement, equal ones once; longer texts as files |
 | Anything else | JSON Lines in the [generic format](#any-other-system) | Memories, conversations and documents |
 
-ChatGPT and Claude exports are read by their structure: a record of a shape the reader does not know is counted under
-Left out in the plan, never guessed. Account files (`user.json`, `users.json`, `login_history.json` and the like) are
+ChatGPT, Claude and Open WebUI exports are read by their structure: a record of a shape the reader does not know is
+counted under Left out in the plan, never guessed. Account files (`user.json`, `users.json`, `login_history.json` and the like) are
 never opened.
 
 ## Where things go
@@ -84,7 +85,7 @@ Entry's `occurred_at`.
 
 | Key | Value |
 | --- | --- |
-| `imported_from` | The source: `mem0`, `zep`, `graphiti`, `letta`, `hindsight`, `chatgpt`, `claude`, `claude-code`, `langgraph`, `memos`, `supermemory`, `cognee`, `markdown`, `agents`, `generic` |
+| `imported_from` | The source: `mem0`, `zep`, `graphiti`, `letta`, `hindsight`, `chatgpt`, `claude`, `claude-code`, `openwebui`, `langgraph`, `memos`, `supermemory`, `cognee`, `markdown`, `agents`, `generic` |
 | `source_id` | The item's id in the source |
 | `source_owner` | The user, agent, bank or group it was filed under |
 | `source_agent`, `source_app`, `source_session` | The agent, app and session or run it belonged to |
@@ -480,6 +481,30 @@ summaries become text Entries. `users.json` and `login_history.json` are never o
 npx @mirabase/migrate ~/Downloads/<export>.zip
 npx @mirabase/migrate claude ./claude-export     # the unzipped folder
 ```
+
+### Migrate from Open WebUI to Mirabase
+
+In Open WebUI, open Settings, Data Controls, choose Export Chats, and pass the `.json` file it saves. The JSON file of
+one chat works too.
+
+```sh
+npx @mirabase/migrate chat-export.json
+npx @mirabase/migrate openwebui nora.json omar.json --space-per-user     # the exports of two accounts
+```
+
+Each chat becomes one conversation, `openwebui-<chat id>`, filed under the user id the export names, with its title,
+tags and message times. It holds the branch being shown and only what the user and the model wrote. The plan counts
+what is left out: other branches (an answer that was generated again, an edited prompt), reasoning, tool calls, code
+runs and system prompts.
+
+| Attachments | Written as |
+| --- | --- |
+| The export holds the extracted text (seen with Open WebUI 0.6.15) | One text Entry for each attachment |
+| The export holds only the file's name and id (seen with Open WebUI 0.14.3) | Nothing: counted under Left out |
+
+Older exports, where each entry of the list is the chat itself, are read as well. They name no user, so pass
+`--owner <id>` to file them under one. The reader was tested with the exports of Open WebUI 0.14.3 and 0.6.15. Memories
+and knowledge bases are not part of a chat export, and Open WebUI's database file is not read.
 
 ### Migrate from Claude Code to Mirabase
 
