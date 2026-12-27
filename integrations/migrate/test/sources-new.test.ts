@@ -1334,6 +1334,18 @@ describe("exports with colliding names, shared ids and revisions", () => {
     expect(detectSource({ path: write("chat.jsonl", JSON.stringify(rows[0])), kind: "file" })?.source).toBe("generic");
   });
 
+  test.each(["user_id", "owner", "session_id", "conversation_id"])("stops at a numeric %s too large to be read exactly", (name) => {
+    // Written by hand: as numbers in JavaScript the two ids are the same already.
+    const rows = (first: string, second: string) => [first, second].map((id, index) => `{"role":"user","content":"Hello ${String(index)}","${name}":${id}}`).join("\n");
+    expect(() => load("generic", [write("large.jsonl", rows("1234567890123456781", "1234567890123456782"))])).toThrow(`A \`${name}\` is a number too large to be read exactly.`);
+    expect(load("generic", [write("strings.jsonl", rows('"1234567890123456781"', '"1234567890123456782"'))]).items).toHaveLength(2);
+    expect(load("generic", [write("largest.jsonl", rows("9007199254740990", "9007199254740991"))]).items).toHaveLength(2);
+  });
+
+  test("still reads a row whose own id is a very large number", () => {
+    expect(load("generic", [write("row.jsonl", '{"id":1234567890123456781,"text":"Alice likes tea","user_id":7}')]).items).toMatchObject([{ owner: "7", text: "Alice likes tea" }]);
+  });
+
   test("files whose names collide once made safe, or differ only in case, are all kept", () => {
     const folder = join(dir, "notes");
     mkdirSync(folder);

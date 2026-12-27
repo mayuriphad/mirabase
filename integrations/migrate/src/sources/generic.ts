@@ -48,6 +48,18 @@ function idText(value: unknown): string | undefined {
   return typeof value === "number" ? String(value) : text(value);
 }
 
+/**
+ * The id of a user or a conversation. A number above 2^53 was already rounded when the JSON was read, so the ids of two
+ * users can have become one: the import stops instead of filing them together.
+ */
+function groupIdOf(row: Fields, name: "user_id" | "owner" | "session_id" | "conversation_id"): string | undefined {
+  const value = row[name];
+  if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`A \`${name}\` is a number too large to be read exactly. Write these ids as strings in a copy of the export.`);
+  }
+  return idText(value);
+}
+
 function metaOf(row: Fields): Meta {
   const extra: Record<string, string> = {};
   if (isObject(row.metadata)) {
@@ -58,12 +70,12 @@ function metaOf(row: Fields): Meta {
     source_categories: [...strings(row.tags), ...strings(row.categories)],
     source_created_at: instant(row.created_at),
     source_updated_at: instant(row.updated_at),
-    source_session: idText(row.session_id),
+    source_session: groupIdOf(row, "session_id"),
   });
 }
 
 function ownerOf(row: Fields): string | undefined {
-  return idText(row.user_id) ?? idText(row.owner);
+  return groupIdOf(row, "user_id") ?? groupIdOf(row, "owner");
 }
 
 export function planGeneric(root: unknown, options: { name?: string | undefined } = {}): Plan {
@@ -76,7 +88,7 @@ export function planGeneric(root: unknown, options: { name?: string | undefined 
     if (role !== undefined && typeof row.content === "string") {
       const content = text(row.content);
       if (content === undefined) return skipped.add("empty");
-      const session = idText(row.session_id) ?? idText(row.conversation_id) ?? options.name ?? "default";
+      const session = groupIdOf(row, "session_id") ?? groupIdOf(row, "conversation_id") ?? options.name ?? "default";
       const owner = ownerOf(row);
       // Keyed by the user as well: a session id such as "1" is not unique across users.
       const group = `${owner ?? ""}\u0000${session}`;
