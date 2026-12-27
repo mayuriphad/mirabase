@@ -25,6 +25,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Added
 
+- CLI: `mirabase pull --dry-run` lists the files that would be downloaded and prints the summary (or one JSON object
+  with `--json`) without downloading content, creating directories, changing files or writing `.mirabase-pull.json`.
 - Go SDK: `Entries.Diff` and `Files.Diff` compare two versions of a file (`VersionDiff`).
 - Python integrations: the unpublished `mirabase-agent-framework` package recalls context from a pinned Space before Microsoft Agent Framework calls the model.
 - Examples: `examples/subagent-handoff` uses hooks and one script with no dependencies to save Claude Code and Codex subagent reports in one Space and pass them to the next subagent. `examples/langgraph-to-openai-agents` hands work from a LangGraph agent to an OpenAI Agents SDK agent and sends the plan back when the research it was based on changes. Neither needs an engine or a key to try.
@@ -49,6 +51,9 @@ Template for each release. Keep the headings in this order and leave out the emp
   not running. Before, it failed with exit code 1 and no message.
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so
   repeated file edits and re-imports after undo within 24 hours write the file instead of replaying an old response.
+- Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
+  metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
+  from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
