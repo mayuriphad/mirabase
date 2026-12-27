@@ -52,6 +52,12 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
+- Parser version 6 → 7 (`PARSER_VERSION` in `@mirabase/document-parsing`), for text files saved as windows-1252 ("ANSI"
+  on Windows) without a declared charset. When the only non-ASCII characters were apostrophes, bullets or letters next to
+  ASCII letters, the file could be read as Shift_JIS or Big5, so `don’t` was stored and searched as `don稚`. Existing
+  files keep their old text until their content changes or they are reprocessed with
+  `POST /v2/entries/{entry_id}/reprocess`, which can make model calls (see
+  [Upgrading](docs/self-hosting.md#upgrading)).
 
 ## [0.12.0] - 2026-12-26
 
