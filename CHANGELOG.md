@@ -50,7 +50,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so
   repeated file edits and re-imports after undo within 24 hours write the file instead of replaying an old response.
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
-  step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.`
+  step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports
+  the full sentence as a new memory, and a cut one saved earlier stays until you forget it.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
