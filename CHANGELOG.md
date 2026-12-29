@@ -56,6 +56,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- XLSX import: a number format that scales by thousands is applied. A cell of 1234567 in the format `#,##0,"K"` reads
+  `1,235K`, as in Excel; it read `1,234,567,K`. Reprocess a file that is already imported to correct its text.
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
