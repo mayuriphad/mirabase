@@ -8,7 +8,8 @@
  * filter by text or kind asks the server while the default list is not read to its end, and every other filter
  * narrows the loaded rows. The list, the graph and the count in the bar are of the same rows. No read returns a
  * total, so the count is a lower bound until its lists are read to their end, and a dash while one of them is on its
- * way or could not be read.
+ * way or could not be read. The files are read apart, only to name where a memory came from: the memories are shown
+ * without waiting for them, and when they cannot be read one line says so, with Retry.
  *
  * Confirm, Reject and Correct are held calls (`shell/held.ts`): the row stays, struck through, the focus moves to the
  * next row, and the row carries the Undo until the call is sent. Once nothing is held or on its way the lists are
@@ -25,8 +26,8 @@ import * as heldStore from "../shell/held.ts"
 import { useKeys } from "../shell/keys.ts"
 import { needCount, useNeeds } from "../shell/needs-store.ts"
 import { notify } from "../shell/notices.tsx"
-import { buildMemoryGraph, EMPTY_SNAPSHOT, linkReplacements, MEMORY_KINDS, MEMORY_LISTS, type GraphNode, type Memory as MemoryRecord, type MemoryList as MemoryListName } from "../space-data.ts"
-import { tallyText, type Tally } from "../tally.ts"
+import { buildMemoryGraph, EMPTY_SNAPSHOT, linkReplacements, MEMORY_KINDS, MEMORY_LISTS, sourceIds, type GraphNode, type Memory as MemoryRecord } from "../space-data.ts"
+import { tallyOf, tallyText, type Tally } from "../tally.ts"
 import { placeHref } from "../routes.ts"
 import { Skeleton, useErrorText } from "../ui.tsx"
 import { ConfirmFoot } from "../x/ConfirmFoot.tsx"
@@ -47,7 +48,7 @@ import { ForgottenView } from "./memory/ForgottenView.tsx"
 import { MemoryInspector, ProfileInspector } from "./memory/MemoryInspector.tsx"
 import { MemoryList } from "./memory/MemoryList.tsx"
 import {
-  DEFAULT_VIEW, hasOrigin, listsOf, MEMORY_SOURCES, MEMORY_VIEWS, nextAfter, rowsOf, sourceOf, statusOf, statusTally, viewOf,
+  DEFAULT_VIEW, firstSource, hasOrigin, listsOf, MEMORY_SOURCES, MEMORY_VIEWS, nextAfter, rowsOf, sourceOf, statusOf, statusTally, viewOf,
   type MemoryStatusParam, type MemoryViewName,
 } from "./memory/rows.ts"
 import { MEMORY_STRINGS, type MemoryKey } from "./memory/strings.ts"
@@ -62,35 +63,63 @@ export type MemoryProps = PageProps
 
 type Found = { readonly key: string; readonly items: readonly MemoryRecord[]; readonly cursor: string | undefined; readonly busy: boolean; readonly error: string }
 
+/** Pages of the server's answer read again after a decision: as many as were held, up to this. */
+const REREAD_PAGES = 20
+
 /**
- * The server's answer to a filter by text or kind over the default list (`status: "in_effect"`), asked while that
- * list is not read to its end. `undefined` while no such filter is set: the page narrows its loaded rows itself.
+ * The server's answer to a filter by text or kind over the default list (`status: "in_effect"`), or its list of what is
+ * to review, asked while the default list is not read to its end: that one holds both, newest first, so the memories to
+ * review would be the few among its first page. `undefined` otherwise: the page narrows its loaded rows itself.
  */
-function useFound(api: PageProps["api"], spaceId: string | undefined, q: string, kind: string | undefined, on: boolean): { readonly found: Found | undefined; readonly more: () => void; readonly retry: () => void } {
+function useFound(api: PageProps["api"], spaceId: string | undefined, status: "in_effect" | "candidate", q: string, kind: string | undefined, on: boolean): { readonly found: Found | undefined; readonly more: () => void; readonly retry: () => void; readonly again: () => Promise<void> } {
   const errorText = useErrorText()
-  const key = on && spaceId !== undefined ? `${spaceId}\u0000${q}\u0000${kind ?? ""}` : undefined
+  const key = on && spaceId !== undefined ? `${spaceId}\u0000${status}\u0000${q}\u0000${kind ?? ""}` : undefined
   const [found, setFound] = useState<Found | undefined>(undefined)
   const [turn, setTurn] = useState(0)
+  const ask = useCallback((cursor: string | undefined) => (
+    api.findMemories(spaceId ?? "", { status, ...(q === "" ? {} : { q }), ...(kind === undefined ? {} : { kind }) }, cursor)
+  ), [api, spaceId, status, q, kind])
   const read = useCallback(async (forKey: string, cursor: string | undefined) => {
     if (spaceId === undefined) return
     setFound((now) => (now?.key === forKey ? { ...now, busy: true, error: "" } : { key: forKey, items: [], cursor: undefined, busy: true, error: "" }))
     try {
-      const page = await api.findMemories(spaceId, { status: "in_effect", ...(q === "" ? {} : { q }), ...(kind === undefined ? {} : { kind }) }, cursor)
+      const page = await ask(cursor)
       setFound((now) => (now?.key !== forKey ? now : { key: forKey, items: cursor === undefined ? page.data : [...now.items, ...page.data], cursor: page.next_cursor, busy: false, error: "" }))
     } catch (caught) {
       setFound((now) => (now?.key !== forKey ? now : { ...now, busy: false, error: errorText(caught) }))
     }
-  }, [api, spaceId, q, kind, errorText])
+  }, [ask, spaceId, errorText])
   useEffect(() => {
     if (key === undefined) { setFound(undefined); return }
     // A moment after the last key stroke, so a word is asked once.
-    const timer = setTimeout(() => { void read(key, undefined) }, 250)
+    const timer = setTimeout(() => { void read(key, undefined) }, q === "" ? 0 : 250)
     return () => { clearTimeout(timer) }
   }, [key, read, turn])
+  const latest = useRef(found)
+  latest.current = found
+  // After a decision: the same pages again, in the place of the rows once all of them are here.
+  const again = useCallback(async () => {
+    const held = latest.current
+    if (held === undefined || held.busy || held.items.length === 0) return
+    const items: MemoryRecord[] = []
+    let cursor: string | undefined
+    try {
+      for (let page = 0; page < REREAD_PAGES; page += 1) {
+        const next = await ask(cursor)
+        items.push(...next.data)
+        cursor = next.next_cursor
+        if (cursor === undefined || items.length >= held.items.length) break
+      }
+      setFound((now) => (now === held ? { ...held, items, cursor } : now))
+    } catch (caught) {
+      setFound((now) => (now === held ? { ...held, error: errorText(caught) } : now))
+    }
+  }, [ask, errorText])
   return {
     found: key === undefined ? undefined : found?.key === key ? found : { key, items: [], cursor: undefined, busy: true, error: "" },
     more: () => { if (key !== undefined && found?.key === key && found.cursor !== undefined && !found.busy) void read(key, found.cursor) },
     retry: () => { setTurn((now) => now + 1) },
+    again,
   }
 }
 
@@ -117,7 +146,11 @@ export function Memory(props: MemoryProps) {
   const { params, set } = useAddress()
   const { ref, open, step, close } = useOpen()
   const phone = usePhone()
-  const board = useBoard(api, { history: true })
+  const status = statusOf(params)
+  const view = viewOf(params)
+  const everyState = view === "timeline" && status === undefined
+  const needed = useMemo(() => everyState ? MEMORY_LISTS : listsOf(status), [everyState, status])
+  const board = useBoard(api, { history: true, historyLists: needed, keys: false, filesApart: true, spaceId: space?.id })
   // The board follows the Space of the address a moment later: until then its rows are another Space's.
   const mine = space !== undefined && board.space?.id === space.id
   const snapshot = mine ? board.snapshot : EMPTY_SNAPSHOT
@@ -126,20 +159,17 @@ export function Memory(props: MemoryProps) {
   const needs = useNeeds(api)
   const settled = heldStore.useSettled()
 
-  const status = statusOf(params)
-  const view = viewOf(params)
   const source = hasOrigin(snapshot.memories) ? sourceOf(params) : undefined
   const q = (params.get("q") ?? "").slice(0, 200)
   const needle = q.trim()
   // The engine writes kinds beyond the ones listed here (a task, an outcome): the address may name any of them.
   const kind = params.get("kind") || undefined
   const mayRestore = mayRestoreWith(caps)
-  // The timeline without a status is every state side by side.
-  const everyState = view === "timeline" && status === undefined
 
   // ---- the rows ----
-  const asksServer = status === undefined && view !== "timeline" && snapshot.more.memories !== undefined && (needle !== "" || kind !== undefined)
-  const { found, more: moreFound, retry: retryFound } = useFound(api, space?.id, needle, kind, mine && asksServer)
+  const reviewing = status === "candidate"
+  const asksServer = view !== "timeline" && snapshot.more.memories !== undefined && (reviewing || (status === undefined && (needle !== "" || kind !== undefined)))
+  const { found, more: moreFound, retry: retryFound, again: againFound } = useFound(api, space?.id, reviewing ? "candidate" : "in_effect", needle, kind, mine && asksServer)
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set())
   const rows = useMemo(() => {
     const base = found === undefined ? snapshot.memories : linkReplacements(found.items, [...snapshot.memories, ...found.items])
@@ -149,11 +179,10 @@ export function Memory(props: MemoryProps) {
   const paths = useMemo(() => new Map(snapshot.entries.map((entry) => [entry.id, entry.file?.path ?? entry.title])), [snapshot.entries])
 
   // The lists the view is read from. `Load more` reads on the first of them that has more, else the server's answer.
-  const needed: readonly MemoryListName[] = everyState ? MEMORY_LISTS : listsOf(status)
   const unread = (snapshot.unread ?? []).filter((list) => needed.includes(list))
   const nextList = needed.find((list) => snapshot.more[list] !== undefined)
   // A history list is on its way only while it is neither held nor known to have failed.
-  const historyWaits = mine && board.error === "" && needed.some((list) => list !== "memories" && snapshot[list] === undefined && !unread.includes(list))
+  const historyWaits = mine && needed.some((list) => list !== "memories" && snapshot[list] === undefined && !unread.includes(list))
   const partial = found !== undefined ? found.cursor !== undefined : nextList !== undefined
   const loadMore = () => { if (found !== undefined) moreFound(); else if (nextList !== undefined) board.loadMore(nextList) }
   const loadingMore = found !== undefined ? found.busy : board.loadingMore !== undefined
@@ -166,8 +195,8 @@ export function Memory(props: MemoryProps) {
   const refresh = board.refreshMemories
   const readAgain = useCallback(() => {
     const sent = [...heldStore.settledNow()].filter(([, mark]) => mark.state === "sent")
-    void refresh().then((read) => { if (read && sent.length > 0) setReread((now) => new Map([...now, ...sent])) })
-  }, [refresh])
+    void Promise.all([refresh(), againFound()]).then(([read]) => { if (read && sent.length > 0) setReread((now) => new Map([...now, ...sent])) })
+  }, [refresh, againFound])
   // Sent or failed, and nothing is held or on its way any more: the lists and the counts are read again, once.
   useEffect(() => heldStore.onSettled(readAgain), [readAgain])
   // A whole read of the Space (a forget taken back) is as good: what it holds is after every decision sent before it.
@@ -226,13 +255,25 @@ export function Memory(props: MemoryProps) {
 
   // A decision was made: the ticks go, and the keyboard focus moves to the row after the one decided.
   const [focusId, setFocusId] = useState<string | undefined>(undefined)
+  /** The ticks of the last run of several: those the server did not settle are ticked again. */
+  const batch = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => heldStore.onSettled((calls) => {
+    const rest = calls.filter((call) => call.state === "failed").flatMap((call) => call.ids).filter((id) => batch.current.has(id))
+    batch.current = new Set()
+    if (rest.length > 0) setTicked((now) => (now.size === 0 ? new Set(rest) : now))
+  }), [])
   const seen = useRef(settled)
   useEffect(() => {
     const before = seen.current
     seen.current = settled
-    const fresh = [...settled.keys()].filter((id) => !before.has(id))
+    // One that failed before and is decided again is a new decision.
+    const fresh = [...settled].filter(([id, mark]) => mark.state !== "failed" && (before.get(id)?.state ?? "failed") === "failed").map(([id]) => id)
     if (fresh.length === 0) return
-    setTicked((now) => (fresh.some((id) => now.has(id)) ? new Set() : now))
+    setTicked((now) => {
+      if (!fresh.some((id) => now.has(id))) return now
+      batch.current = now
+      return new Set()
+    })
     // Decided from the inspector (its buttons, Previous and Next): the focus stays there.
     if (focusInInspector()) return
     const last = fresh.reduce((latest, id) => (rowIds.indexOf(id) > rowIds.indexOf(latest) ? id : latest), fresh[0] ?? "")
@@ -343,12 +384,14 @@ export function Memory(props: MemoryProps) {
     // Unknown is not none: this session may not read what was forgotten.
     : forgotten && caps.known && !mayRestore ? { kind: "denied", title: s("fg.denied"), body: s("denied.body") }
     : reading || historyWaits || (found !== undefined && found.busy && found.items.length === 0) ? { kind: "loading" }
-    : mine && board.error !== "" && snapshot.memories.length === 0 ? { kind: "error", title: s("failed"), message: board.error, retry: board.reload }
+    : mine && board.error !== "" && snapshot.memories.length === 0 ? {
+      kind: "error", title: s("failed"), message: board.errorCode === "deadline_exceeded" ? s("listTimeout") : board.error, retry: board.reload,
+    }
     : found !== undefined && found.error !== "" && found.items.length === 0 ? { kind: "error", title: s("failed"), message: found.error, retry: retryFound }
     // A list of this view could not be read and nothing of it is held: an error, not an empty status.
     : unread.length > 0 && rows.length === 0 ? { kind: "error", title: s("failed"), retry: readAgain }
     : rows.length > 0 || partial ? { kind: "ready" }
-    : filtered ? { kind: "empty", title: s("none"), action: clear }
+    : filtered ? { kind: "empty", title: needle === "" ? s("none") : t("x.noMatchFor", { q: needle }), action: clear }
     : status !== undefined ? { kind: "empty", title: s("none.status") }
     : { kind: "empty", title: s("empty"), ...(caps.fileAdds ? {} : { action: <a className="x-link" href={placeHref("agents.connect")} onClick={onLinkClick}>{s("empty.connect")}</a> }) }
   const rowHref = (memory: MemoryRecord) => hrefOf("/memory", { kind: "memory", id: memory.id }, params)
@@ -357,6 +400,7 @@ export function Memory(props: MemoryProps) {
       variant={variant} rows={rows} paths={paths} hrefOf={rowHref} openId={ref?.kind === "memory" ? ref.id : undefined} state={listState}
       settled={decided} focusId={focusId} onFocusRow={setFocusRow}
       {...(variant === "table" ? { selected: ticked, onSelect: setTicked } : {})}
+      rest={partial ? { load: loadMore, busy: loadingMore, error: (found === undefined ? board.error : found.error) || undefined } : undefined}
     />
   )
   const graph = useMemo(() => buildMemoryGraph({ ...snapshot, memories: rows }, () => true), [snapshot, rows])
@@ -415,10 +459,14 @@ export function Memory(props: MemoryProps) {
   const counted: Tally | undefined = reading || !mine || (board.error !== "" && snapshot.memories.length === 0) ? undefined
     : forgotten ? (mayRestore ? forgottenCount : undefined)
       : everyState ? stateTally(undefined, snapshot.memories.length, lists)
+        : reviewing && found !== undefined ? (needle !== "" || kind !== undefined || found.items.length === 0 && (found.busy || found.error !== "") ? undefined : tallyOf(rowsOf(found.items, { status }).length, found.cursor === undefined))
         : statusTally(status, rowsOf(snapshot.memories, { status }), lists)
   const total = counted === undefined ? "–" : s(everyState ? "count.all" : COUNT_KEY[status ?? "in_effect"], { n: tallyText(counted, language) })
   // The foot is there for what is not loaded yet, or for a further page that failed.
   const more = !forgotten && listState.kind === "ready" && partial
+  // The timeline names no files; elsewhere the line is there only while a row below lacks its path.
+  const pathsUnread = mine && board.filesUnread && listState.kind === "ready" && !forgotten && view !== "timeline"
+    && rows.some((memory) => sourceIds(memory).length > 0 && firstSource(memory, paths) === undefined)
   const foundError = found !== undefined && found.items.length > 0 ? found.error : ""
 
   return (
@@ -437,6 +485,12 @@ export function Memory(props: MemoryProps) {
             <p className="x-mem-unread" role="alert">
               <span>{s("unread")}</span>
               <button type="button" className="x-link" onClick={readAgain}>{t("common.retry")}</button>
+            </p>
+          )}
+          {pathsUnread && (
+            <p className="x-mem-unread" data-tone="quiet" role="status">
+              <span>{s("filesUnread")}</span>
+              <button type="button" className="x-link" aria-disabled={board.filesReading ? true : undefined} onClick={board.retryFiles}>{t("common.retry")}</button>
             </p>
           )}
           {body}

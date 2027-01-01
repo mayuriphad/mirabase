@@ -29,8 +29,8 @@ test("Agents: the panels and the open record share one place", () => {
   }
 })
 
-test("Agents: a client the console does not know opens the panel with nothing chosen", () => {
-  assert.deepEqual(["1", "code", "api", "claude-code", "nothing-known"].map(connectStartOf), ["1", "code", "code", "claude-code", "1"])
+test("Agents: an unlisted client uses the generic MCP path", () => {
+  assert.deepEqual(["1", "code", "api", "claude-code", "nothing-known", "antigravity"].map(connectStartOf), ["1", "code", "code", "claude-code", "other", "other"])
 })
 
 test("Agents: an old address of Quickstart keeps the client it names", () => {
@@ -45,9 +45,11 @@ test("Agents: opening a record closes a panel, and a filter link carries none", 
   const keep = new URLSearchParams("q=cursor&connect=1&new=key&replace=key_1")
   assert.equal(hrefOf("/agents", { kind: "agent", id: "prn_1" }, keep), "/agents?q=cursor&open=agent:prn_1")
   assert.equal(withFilters("/agents?open=key:key_1", { pathname: "/agents", search: "?q=a&new=key&replace=key_2" }), "/agents?open=key:key_1&q=a")
-  assert.deepEqual(readAgentFilters(new URLSearchParams("q=dana&kind=key&space=s1&access=read&view=revoked")), { q: "dana", kind: "key", space: "s1", access: "read", expiring: false, revoked: true })
-  assert.deepEqual(readAgentFilters(new URLSearchParams("kind=robot&access=all")), { q: "", expiring: false, revoked: false })
-  assert.deepEqual(readAgentFilters(new URLSearchParams("expiring=1")), { q: "", expiring: true, revoked: false })
+  assert.equal(withFilters("/agents?connect=1", { pathname: "/agents", search: "?space=s1&scope=all&q=a" }), "/agents?connect=1&space=s1&scope=all&q=a", "a link that names no Space stays in this one")
+  assert.equal(withFilters("/agents?space=s2", { pathname: "/agents", search: "?space=s1&q=a" }), "/agents?space=s2")
+  assert.deepEqual(readAgentFilters(new URLSearchParams("q=dana&kind=key&space=s1&access=read&view=revoked")), { q: "dana", kind: "key", access: "read", expiring: false, revoked: true, all: false })
+  assert.deepEqual(readAgentFilters(new URLSearchParams("kind=robot&access=all")), { q: "", expiring: false, revoked: false, all: false })
+  assert.deepEqual(readAgentFilters(new URLSearchParams("expiring=1&scope=all")), { q: "", expiring: true, revoked: false, all: true })
 })
 
 test("a link to an agent, a key or a request names no Space: there it would be a filter", () => {

@@ -1,5 +1,5 @@
 /**
- * Agents (`/agents`): the agents that can use the account and its API keys, one row each, and in the inspector's place
+ * Agents (`/agents`): the agents and API keys that reach the Space in view, or the whole account, one row each, and in the inspector's place
  * an open row, "Connect agent" or "New API key". The address holds all of it (`pages/agents/address.ts`).
  *
  * Under the list the Owner has the management keys, which are no rows of it (`ManagementKeys.tsx`).
@@ -86,6 +86,7 @@ export function Agents(page: PageProps) {
   const manages = managesTeam(session)
   const read = sources.state === "ready" && team !== undefined ? sources.read : undefined
   const rows = useMemo(() => (read === undefined ? [] : withRights(read.rows, session, team?.members)), [read, session, team])
+  // A record opens from its address also when it does not reach the Space in view.
   const row = place?.panel !== "record" ? undefined : rowOfRef(rows, place.ref) as (typeof rows)[number] | undefined
   const filters = useMemo(() => readAgentFilters(params), [params])
   const [order, setOrder] = useState<readonly string[]>([])
@@ -128,8 +129,8 @@ export function Agents(page: PageProps) {
       >
         <Suspense fallback={<Skeleton height={160} />}>
           {connecting && <ConnectPanel {...panel} start={place.start} />}
-          {/* Another key to start from is another form. A person who cannot create keys gets no form that would fail. */}
-          {issuing && manages && <NewKey key={place.replace ?? place.from ?? "new"} {...panel} replace={place.replace} from={place.from} />}
+          {/* NewKey shows the role requirement instead of a form when a member follows a direct link. */}
+          {issuing && <NewKey key={place.replace ?? place.from ?? "new"} {...panel} replace={place.replace} from={place.from} />}
         </Suspense>
         {place?.panel === "record" && (row === undefined || read === undefined
           ? sources.state !== "failed" && <AgentPlaceholder kind={place.ref.kind === "key" ? "key" : "agent"} reading={read === undefined} />

@@ -15,11 +15,11 @@ const window = new Window({ url: "http://127.0.0.1:4011/team", width: 1280, heig
 const DOM_GLOBALS = [
   "window", "document", "location", "history", "sessionStorage", "localStorage", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
   "Node", "Element", "HTMLElement", "SVGElement", "HTMLButtonElement", "HTMLInputElement", "HTMLSelectElement", "Text", "Event", "KeyboardEvent",
-  "MouseEvent", "FocusEvent", "InputEvent", "MutationObserver", "ResizeObserver", "dispatchEvent", "CSS",
+  "MouseEvent", "FocusEvent", "InputEvent", "MutationObserver", "ResizeObserver", "dispatchEvent", "addEventListener", "removeEventListener", "PopStateEvent", "CSS",
 ] as const
 for (const name of DOM_GLOBALS) {
   const value = (window as unknown as Record<string, unknown>)[name]
-  Object.defineProperty(globalThis, name, { value: typeof value === "function" && name === "dispatchEvent" ? value.bind(window) : value, configurable: true, writable: true })
+  Object.defineProperty(globalThis, name, { value: typeof value === "function" && /EventListener$|^dispatchEvent$/u.test(name) ? value.bind(window) : value, configurable: true, writable: true })
 }
 Object.defineProperty(globalThis, "navigator", { value: window.navigator, configurable: true })
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -213,7 +213,7 @@ test("adding a person is one form: a name and capabilities; one submit sends POS
   const host = await mount(Members, { api: fake.api, session: SESSION, navigate: () => undefined })
   await click(button(host, "Add person"))
   const form = host.querySelector("form") as unknown as HTMLElement
-  const boxes = [...form.querySelectorAll('input[type="checkbox"]')] as unknown as HTMLInputElement[]
+  const boxes = [...form.querySelectorAll('label[title] input[type="checkbox"]')] as unknown as HTMLInputElement[]
   assert.equal(boxes.length, 6)
   assert.deepEqual(boxes.filter((box) => box.checked).length, 1)
   // Capability codes are in the tooltip, never on the page.
@@ -226,18 +226,95 @@ test("adding a person is one form: a name and capabilities; one submit sends POS
   await click(button(form, "Add and issue key"))
   assert.deepEqual(fake.writes(), [
     { method: "POST", path: "/v2/principals", body: { kind: "human", grant_capabilities: ["knowledge:read"] } },
-    { method: "POST", path: "/v2/api-keys", body: { actor_id: "prn_new", name: "laptop", grant_capabilities: ["knowledge:read"] } },
+    { method: "POST", path: "/v2/api-keys", body: { actor_id: "prn_new", name: "laptop", grant_capabilities: ["knowledge:read"], allowed_space_ids: ["spc_1"] } },
   ])
+  assert.equal(host.innerHTML.includes("mb_live_new_secret"), false)
+  await click(button(host, "Show key"))
   assert.match(text(host), /mb_live_new_secret/u)
   await click(button(host, "Close"))
   assert.doesNotMatch(text(host), /mb_live_new_secret/u)
+})
+
+test("issuing a key to a member with write access starts read-only in the current Space", async () => {
+  const fake = membersEngine(ALL, { spaces: [TEAM_SPACE, SPACE] })
+  const host = await mount(Members, { api: fake.api, session: SESSION, navigate: () => undefined })
+  await click(button(row(host, "prn_ana"), "Issue key"))
+  const form = host.querySelector("form")!
+  const checked = [...form.querySelectorAll('label[title] input:checked')].map((box) => box.closest("label")?.title)
+  assert.deepEqual(checked, ["knowledge:read"])
+  assert.equal(form.querySelectorAll('label[title] input').length, 2)
+  await type(form.querySelector("input[required]")!, "Reports")
+  await click(button(form, "Create key"))
+  assert.deepEqual(fake.writes(), [
+    { method: "POST", path: "/v2/api-keys", body: { actor_id: "prn_ana", name: "Reports", grant_capabilities: ["knowledge:read"], allowed_space_ids: ["spc_1"] } },
+  ])
+})
+
+test("narrowing an existing key preserves its grants and locked Space selection", async () => {
+  const { KeyForm } = await server.ssrLoadModule("/src/pages/KeyPanels.tsx") as { KeyForm: ComponentType<Props> }
+  const fake = membersEngine()
+  const host = await mount(KeyForm, {
+    api: fake.api, principalId: ANA.id, spaces: [SPACE, TEAM_SPACE], currentId: SPACE.id,
+    base: { ...KEY("work", ANA.id), capabilities: ANA.capabilities, allowed_space_ids: [TEAM_SPACE.id] },
+    onCreated: () => undefined, onCancel: () => undefined,
+  })
+  const form = host.querySelector("form")!
+  const grants = [...form.querySelectorAll('label[title] input:checked')].map((box) => box.closest("label")?.title)
+  assert.deepEqual(grants, ANA.capabilities)
+  const spaces = form.querySelectorAll("fieldset")[1]!
+  assert.ok(spaces.querySelector("input:checked:disabled"))
+  assert.match(text(spaces), /Team notes/u)
+  assert.doesNotMatch(text(spaces), /Handbook/u)
+  await click(button(form, "Create key"))
+  assert.deepEqual(fake.writes(), [])
+  await click(form.querySelector('label[title="knowledge:write"] input')!)
+  await click(button(form, "Create key"))
+  assert.deepEqual(fake.writes()[0]?.body, {
+    actor_id: ANA.id, name: "work (restricted)", grant_capabilities: ["knowledge:read"], allowed_space_ids: [TEAM_SPACE.id],
+  })
+})
+
+test("when read is unavailable every grant needs a choice and Spaces can be changed explicitly", async () => {
+  const fake = membersEngine(["knowledge:write"], { spaces: [SPACE, TEAM_SPACE] })
+  const host = await mount(Members, { api: fake.api, session: SESSION, navigate: () => undefined })
+  await click(button(row(host, "prn_ana"), "Issue key"))
+  const form = host.querySelector("form")!
+  await type(form.querySelector("input[required]")!, "Writer")
+  await click(button(form, "Create key"))
+  assert.match(text(form), /Select at least one capability/u)
+  assert.deepEqual(fake.writes(), [])
+  await click(form.querySelector('label[title="knowledge:write"] input')!)
+  const spaces = [...form.querySelectorAll("fieldset")[1]!.querySelectorAll(".check-grid input")]
+  await click(spaces[0]!)
+  await click(button(form, "Create key"))
+  assert.match(text(form), /Select at least one Space/u)
+  assert.deepEqual(fake.writes(), [])
+  await click(spaces[1]!)
+  await click(button(form, "Create key"))
+  assert.deepEqual(fake.writes(), [
+    { method: "POST", path: "/v2/api-keys", body: { actor_id: "prn_ana", name: "Writer", grant_capabilities: ["knowledge:write"], allowed_space_ids: ["spc_2"] } },
+  ])
+})
+
+test("adding a person without a current Space requires a scope decision before creating the principal", async () => {
+  const fake = membersEngine(ALL, { spaces: [] })
+  const host = await mount(Members, { api: fake.api, session: SESSION, navigate: () => undefined })
+  await click(button(host, "Add person"))
+  const form = host.querySelector("form")!
+  await type(form.querySelector("input[required]")!, "First")
+  await click(button(form, "Add and issue key"))
+  assert.match(text(form), /Select at least one Space/u)
+  assert.deepEqual(fake.writes(), [])
+  await click(form.querySelectorAll("fieldset")[1]!.querySelector("input")!)
+  await click(button(form, "Add and issue key"))
+  assert.deepEqual(fake.writes()[1]?.body, { actor_id: "prn_new", name: "First", grant_capabilities: ["knowledge:read"] })
 })
 
 test("a capability the console's own key lacks is not offered; with none to give, there is no Add person", async () => {
   const narrow = membersEngine(["knowledge:read", "knowledge:write"])
   const host = await mount(Members, { api: narrow.api, session: SESSION, navigate: () => undefined })
   await click(button(host, "Add person"))
-  const offered = [...host.querySelectorAll("form .check-grid .check")].map((item) => item.getAttribute("title"))
+  const offered = [...host.querySelectorAll("form .check-grid .check[title]")].map((item) => item.getAttribute("title"))
   assert.deepEqual(offered, ["knowledge:read", "knowledge:write"])
   beforeEachReset()
   const none = membersEngine([])
@@ -312,7 +389,7 @@ test("a narrowed console key offers a member's key only what both hold, and does
   const fake = membersEngine(["knowledge:read"])
   const host = await mount(Members, { api: fake.api, session: SESSION, navigate: () => undefined })
   await click(button(row(host, "prn_ana"), "Issue key"))
-  assert.deepEqual([...host.querySelectorAll("form .check-grid .check")].map((item) => item.getAttribute("title")), ["knowledge:read"])
+  assert.deepEqual([...host.querySelectorAll("form .check-grid .check[title]")].map((item) => item.getAttribute("title")), ["knowledge:read"])
   await click(button(host, "Cancel"))
   await click(button(row(host, "prn_ana"), "Change capabilities"))
   const form = host.querySelector("form") as unknown as HTMLElement
@@ -491,6 +568,9 @@ const PROPOSAL = {
   author_principal_id: "prn_bot", size_bytes: 42, media_type: "text/markdown", created_at: "2026-12-10T08:00:00Z",
 }
 
+/** The Space in view, as the shell gives it to the page. */
+const HANDBOOK = { space: { id: "spc_1", name: "Handbook", access_role: "owner" }, spaces: "ready", features: undefined }
+
 function reviewsEngine(decision: (call: Call) => Answer, capabilities: readonly string[] = ALL) {
   let open = [PROPOSAL]
   const fake = engine((call) => {
@@ -512,9 +592,9 @@ function reviewsEngine(decision: (call: Call) => Answer, capabilities: readonly 
 
 test("Reviews lists open proposals, opens one with its diff, and approve calls the engine's decision route once and reads the list again", async () => {
   const fake = reviewsEngine(() => ({ body: { ...PROPOSAL, status: "approved", approved_version_id: "ver_3" } }))
-  const host = await mount(Reviews, { api: fake.api, session: SESSION })
+  const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: SESSION })
   assert.equal(text(host.querySelector("h1")), "Reviews")
-  assert.match(text(host.querySelector('tr[data-proposal-row="prp_1"]')), /\/docs\/plan\.md.*Handbook.*Docs agent/u)
+  assert.match(text(host.querySelector('tr[data-proposal-row="prp_1"]')), /\/docs\/plan\.md.*Docs agent/u)
   assert.doesNotMatch(text(host), /prn_bot/u)
   assert.equal(reviewCount.openReviews(), 1)
   await click(button(host, "View changes"))
@@ -536,7 +616,7 @@ test("Reviews lists open proposals, opens one with its diff, and approve calls t
 
 test("reject calls …/reject; a decision that was already made (409) says so in the console's words and reads the list again", async () => {
   const fake = reviewsEngine(() => refused(409, "proposal_closed", "this proposal is no longer open"))
-  const host = await mount(Reviews, { api: fake.api, session: SESSION })
+  const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: SESSION })
   await click(button(host, "View changes"))
   await click(button(host, "Reject"))
   assert.deepEqual(fake.writes().map((call) => `${call.method} ${call.path}`), ["POST /v2/proposals/prp_1/reject"])
@@ -547,7 +627,7 @@ test("reject calls …/reject; a decision that was already made (409) says so in
 
 test("a key without knowledge:write reads the same list and the diff, without the two decisions", async () => {
   const fake = reviewsEngine(() => refused(403, "forbidden", "no"), ["knowledge:read"])
-  const host = await mount(Reviews, { api: fake.api, session: SESSION })
+  const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: SESSION })
   assert.match(text(host), /To approve or reject proposals, ask the owner for the .+ permission\./u)
   assert.doesNotMatch(text(host), /knowledge:write/u)
   await click(button(host, "View changes"))
@@ -563,7 +643,7 @@ test("a proposal opens on the click and is decided on only once its diff is read
     if (String(input).endsWith("/diff")) await new Promise<void>((resolve) => { held.push(resolve) })
     return fake.api.fetch(input, init)
   } }
-  const host = await mount(Reviews, { api: slow, session: SESSION })
+  const host = await mount(Reviews, { ...HANDBOOK, api: slow, session: SESSION })
   const panel = () => host.querySelector('[data-proposal="prp_1"]') as unknown as HTMLElement
   await click(button(host, "View changes"))
   assert.match(text(panel()), /\/docs\/plan\.md/u)
@@ -586,7 +666,7 @@ test("the proposal's own author does not see the two decisions; the oldest 100 p
     if (call.method === "GET" && call.path === "/v2/proposals/prp_1/diff") return { body: { identical: true } }
     return undefined
   })
-  const host = await mount(Reviews, { api: fake.api, session: { ...SESSION, principal_id: "prn_bot" } })
+  const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: { ...SESSION, principal_id: "prn_bot" } })
   assert.match(text(host), /The oldest 100 of each Space are listed/u)
   await click(button(host, "View changes"))
   assert.equal(hasButton(host, "Approve"), false)
@@ -596,10 +676,33 @@ test("the proposal's own author does not see the two decisions; the oldest 100 p
 
 test("where proposals are not served to this sign-in (a Cloud console session), the page says to use an API key", async () => {
   const fake = engine(() => refused(403, "api_key_required", "this operation needs an API key"))
-  const host = await mount(Reviews, { api: fake.api, session: SESSION })
+  const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: SESSION })
   assert.match(text(host), /Reviews require an API key on this deployment/u)
   assert.equal(host.querySelector("table"), null)
   assert.equal(reviewCount.openReviews(), undefined)
+})
+
+test("Reviews is of the Space in view; every Space is one choice away, and the sidebar's count stays with the Space", async () => {
+  const other = { ...PROPOSAL, id: "prp_2", space_id: "spc_2", path: "/notes/a.md" }
+  const fake = engine((call) => {
+    if (call.method !== "GET") return undefined
+    if (call.path.startsWith("/v2/spaces/spc_1/proposals")) return page([])
+    if (call.path.startsWith("/v2/spaces/spc_2/proposals")) return page([other])
+    return undefined
+  }, ALL, [{ ...HANDBOOK.space, is_default: true }, { id: "spc_2", name: "Research", access_role: "owner" }])
+  history.replaceState(null, "", "/reviews?space=spc_1")
+  try {
+    const host = await mount(Reviews, { ...HANDBOOK, api: fake.api, session: SESSION })
+    assert.match(text(host), /No open proposals\./u)
+    assert.equal(fake.calls.some((call) => call.path.startsWith("/v2/spaces/spc_2/proposals")), false)
+    await click(button(host, "See all Spaces"))
+    assert.equal(location.search, "?space=spc_1&scope=all")
+    assert.match(text(host.querySelector('tr[data-proposal-row="prp_2"]')), /\/notes\/a\.md.*Research/u)
+    assert.equal(reviewCount.openReviews(), 0, "the count is of Handbook")
+    await click(button(host, "Handbook"))
+    assert.equal(location.search, "?space=spc_1")
+    assert.equal(host.querySelector('tr[data-proposal-row="prp_2"]'), null)
+  } finally { history.replaceState(null, "", "/team") }
 })
 
 // ---- The local edition and the sidebar ----
@@ -610,7 +713,7 @@ test("the local edition has /team (Members) and /reviews; its /team page is Memb
   for (const path of ["/team", "/reviews", "/spaces", "/agents"]) assert.equal(edition.hasRoute(path), true, path)
   for (const path of ["/billing"]) assert.equal(edition.hasRoute(path), false, path)
   assert.equal(edition.navLabels?.["/team"], "nav.members")
-  assert.ok(routes.ROUTES.some((route) => route.path === "/reviews" && route.group === "nav.manage"))
+  assert.ok(routes.ROUTES.some((route) => route.path === "/reviews" && route.group === "nav.data"))
   const fake = membersEngine()
   const host = await mount(edition.Page as unknown as ComponentType<Props>, {
     api: fake.api, route: "/team", session: SESSION, features: undefined, navigate: () => undefined, onSignOut: () => undefined, onSession: () => undefined, onClosed: () => undefined,
@@ -700,6 +803,51 @@ test("Spaces: Edit details sends only what changed", async () => {
   await click(button(form, "Save Space"))
   assert.deepEqual(changes, [["spc_1", { description: "Team rules" }]])
   assert.equal(host.querySelector("form"), null)
+})
+
+test("what is typed about a Space is not saved: a refused save keeps it, and leaving the page asks first", async () => {
+  const unsaved = await server.ssrLoadModule("/src/unsaved.ts") as typeof import("./unsaved.ts")
+  const nav = await server.ssrLoadModule("/src/nav.ts") as typeof import("./nav.ts")
+  let ended = true
+  const fake = accessEngine()
+  const api = { ...fake.api, listSpaces: async () => ({ data: [SPACE] }), createSpace: async (name: string) => { if (ended) throw new Error("401"); return { ...TEAM_SPACE, name } } }
+  const host = await mount(Spaces, { api, session: { role: "owner" } })
+  await click(button(host, "New Space"))
+  assert.equal(unsaved.unsavedNow(), false, "an open form with nothing typed holds nothing")
+  const name = () => host.querySelector('input[name="name"]') as unknown as HTMLInputElement | null
+  await type(name() as unknown as Element, "Research")
+  assert.equal(unsaved.unsavedNow(), true)
+  await click(button(host, "Create Space"))
+  assert.equal(name()?.value, "Research")
+  assert.equal(unsaved.unsavedNow(), true, "refused: still not saved")
+
+  const from = location.pathname
+  await act(async () => { assert.equal(nav.navigateTo("/files"), false) })
+  await click(button(host, "Keep editing"))
+  assert.equal(location.pathname, from)
+  assert.equal(name()?.value, "Research")
+  await act(async () => { nav.navigateTo("/files") })
+  await click(button(host.querySelector('[data-testid="leave-question"]') as unknown as Element, "Discard and open"))
+  assert.equal(location.pathname, "/files")
+  assert.equal(name(), null)
+  assert.equal(unsaved.unsavedNow(), false)
+
+  await click(button(host, "New Space"))
+  await type(name() as unknown as Element, "Research")
+  ended = false
+  await click(button(host, "Create Space"))
+  assert.equal(name(), null)
+  assert.equal(unsaved.unsavedNow(), false, "saved: nothing holds the page")
+
+  // The folders of a membership are typed too.
+  act(() => { root?.unmount() })
+  const panel = await mount(SpaceAccess, { api: fake.api, space: SPACE, capabilities: ALL, onClose: () => undefined })
+  await click(button(panel.querySelector('tr[data-member="prn_bot"]') as unknown as Element, "Edit access"))
+  assert.equal(unsaved.unsavedNow(), false)
+  await type(panel.querySelector('input[name="write_root"]') as unknown as Element, "/docs/new")
+  assert.equal(unsaved.unsavedNow(), true)
+  await click(button(panel, "Save access"))
+  assert.equal(unsaved.unsavedNow(), false)
 })
 
 test("Spaces: each row says how many files the Space holds and how much it stores; what cannot be read is a dash, not zero", async () => {

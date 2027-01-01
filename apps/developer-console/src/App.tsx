@@ -6,10 +6,12 @@ import type { ShellProps } from "./edition/types.ts"
 import { htmlLang, initialLanguage, languageReady, languageSwitcher, LanguageContext, loadLanguage, rememberLanguage, stringsOf, translator, useI18n, type Language } from "./i18n.ts"
 import { navigateTo, watchHistory } from "./nav.ts"
 import { knownRoute, pageKey, pageTurn, redirectOf, routeEntry, routeShown, ROUTES, type PageTurn, type RoutePath } from "./routes.ts"
+import { bindDrafts } from "./drafts.ts"
 import { prefetchFeatures, prefetchMcpSignIn, useFeatures } from "./features.ts"
 import { keptRead, keptWrite } from "./kept.ts"
 import { useLive, useLiveConnection } from "./live.ts"
 import { useOpenReviewsLoader } from "./review-count.ts"
+import { loseSession } from "./session-lost.ts"
 import { bindSpaceStore, loadSpaces, seedSpaces, spaceState, spaceStoreOwner, useSpaces } from "./space-store.ts"
 import { PageHeader, PagePending, Rich, StateBlock, usePageTitle } from "./ui.tsx"
 import { useVisitKeeper } from "./visit.ts"
@@ -60,13 +62,18 @@ const ChainHost = lazy(() => readChain().then((module) => ({ default: module.Cha
  */
 export const API_URL = edition.apiUrl
 
+/** The language on screen, for a notice made outside a component. */
+let shownLanguage: Language = "en"
 let sessionLost = (): void => {}
 /** The edition's start-over, called when the API says the session is gone. Returns the function that unregisters it. */
 function watchSession(handler: () => void): () => void {
   sessionLost = handler
   return () => { sessionLost = () => {} }
 }
-const api = edition.createApi(() => { sessionLost() })
+const api = edition.createApi(() => {
+  const t = translator(shownLanguage)
+  loseSession(() => { sessionLost() }, () => ({ text: t("draft.sessionLost"), again: t("draft.reconnect") }))
+})
 // The feature list decides which pages the sidebar lists, and the MCP sign-in which prompt the connect panel copies;
 // read both now, beside the session check (`features.ts`).
 void prefetchFeatures(api)
@@ -154,6 +161,8 @@ function Shell({ session, onSignOut, onSession, onClosed }: ShellProps) {
   // One list of Spaces for every page, read as soon as the shell is drawn.
   // The first sign-in binds before any page reads the store; a later account change binds after the render.
   const account = `${session.tenant_id}:${session.principal_id}`
+  // Before a page is drawn: a form must never find the text of the person who used this tab before.
+  bindDrafts(account)
   if (spaceStoreOwner() === "") {
     bindSpaceStore(account)
     bindStore(account)
@@ -182,8 +191,6 @@ function Shell({ session, onSignOut, onSession, onClosed }: ShellProps) {
   const features = useFeatures(api)
   const visible = (path: string) => edition.hasRoute(path) && pageFilter(path, "listed") && routeShown(path, features)
   const routes = ROUTES.filter((item) => visible(item.path))
-  // The sidebar's count of open proposals: read once the Spaces are known, only where Reviews is listed.
-  useOpenReviewsLoader(api, visible("/reviews"))
   // A known page this session may not open, and an address with no page, are shown as such on their own address: the
   // address stays, the sidebar marks nothing, and the page says why (never Home in its place).
   const allowed = current !== undefined
@@ -196,8 +203,10 @@ function Shell({ session, onSignOut, onSession, onClosed }: ShellProps) {
   const navigate = useCallback((path: string) => {
     if (navigateTo(path)) scrollTo(0, 0)
   }, [])
-  // The Space in view: `?space=` on the five Space pages, kept the same as the Space store (`x/open.ts`).
+  // The Space in view: `?space=` on the pages of a Space, kept the same as the Space store (`x/open.ts`).
   const space = useCurrentSpace(api, route)
+  // The sidebar's count of open proposals: read for the Space in view, only where Reviews is listed.
+  useOpenReviewsLoader(api, visible("/reviews"), space?.id)
   // What changes in it while the console is open (`live.ts`): the counts of the sidebar follow, and each page its own lists.
   useLiveConnection(api, account, space?.id, !edition.demo)
   useLive(space?.id, refreshNeeds)
@@ -231,7 +240,7 @@ function Shell({ session, onSignOut, onSession, onClosed }: ShellProps) {
           {route === "/agents" && <Agents {...page} />}
           {route === "/activity" && <Activity {...page} />}
           {route === "/spaces" && <Spaces api={api} session={session} />}
-          {route === "/reviews" && <Reviews api={api} session={session} />}
+          {route === "/reviews" && <Reviews {...page} />}
           {route === "/usage" && <Usage api={api} manages={managesTeam(session)} />}
           {route !== undefined && <edition.Page api={api} route={route} session={session} features={features} navigate={navigate} onSignOut={signOut} onSession={onSession} onClosed={onClosed} />}
         </Suspense>
@@ -270,6 +279,7 @@ export function App({ language: start }: { readonly language?: Language }) {
     setLanguage(next)
   }), [])
   // `arrived` is listed so that `t` is a new function, and every text is read again, once the messages are here.
+  shownLanguage = language
   const value = useMemo(() => ({ language, t: translator(language), setLanguage: choose }), [language, choose, arrived])
   return <LanguageContext.Provider value={value}><edition.Console api={api} Shell={Shell} onSessionLost={watchSession} /></LanguageContext.Provider>
 }

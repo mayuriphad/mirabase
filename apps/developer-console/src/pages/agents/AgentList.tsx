@@ -2,20 +2,24 @@
  * The list of the Agents page with the bar over it: agents, API keys and, on a local console, what was found on this
  * computer, as three groups of one list. What stands in the inspector's place (`children`) is beside it.
  *
+ * The list is of the Space in view: what reaches it, and what each may do there. The counts, the filters and the lanes
+ * are of the same rows. `scope=all` lists every connection of the account, and the access then names the Spaces.
+ *
  * What no longer works is left out unless the address asks for it (`view=revoked`). Ticked rows can only be revoked;
  * the bar then holds that verb and its question. The list never says that there is nothing while a part was not read.
  *
  * Where there is room, the access is drawn: a lane per top folder of the Space in view, and the agent's last change on
- * it (`lanes.ts`). A narrow list, a phone, and a row that does not reach this Space say the access in words.
+ * it (`lanes.ts`). A narrow list, a phone, and the list of every Space say the access in words.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { edition } from "#edition"
 import { agentActionOf } from "../../agent-activity.ts"
-import { managesTeam } from "../../api.ts"
-import { joinNames, joinParts, useI18n, useStrings } from "../../i18n.ts"
+import { managesTeam, type Space } from "../../api.ts"
+import { joinNames, joinParts, partGap, useI18n, useStrings, type Language } from "../../i18n.ts"
 import { setLivePaused, useLivePaused, useLiveState } from "../../live.ts"
 import { useKeys } from "../../shell/keys.ts"
+import { useSpaces } from "../../space-store.ts"
 import { exactly, tallyOf, tallyText } from "../../tally.ts"
 import { ageText, formatShortDate, formatTimestamp } from "../../time.ts"
 import { ConfirmFoot } from "../../x/ConfirmFoot.tsx"
@@ -25,6 +29,7 @@ import { FilterPicker, type PickGroup } from "../../x/FilterPicker.tsx"
 import { cutKeys } from "../../x/key-text.ts"
 import { List, type Column } from "../../x/List.tsx"
 import { hrefOf, onLinkClick, useAddress, withFilters } from "../../x/open.ts"
+import { ScopeSwitch, SeeAll } from "../../x/ScopeSwitch.tsx"
 import { offerVerbs, useVerbContext, useVerbs, verbSetOf, type VerbScope } from "../../x/registry.ts"
 import { fileName, shownPath } from "../../x/paths.ts"
 import { SelectionBar } from "../../x/SelectionBar.tsx"
@@ -32,10 +37,10 @@ import type { BoardState, IconName, PageProps, VerbChange } from "../../x/types.
 import { useCaps } from "../../x/use-caps.ts"
 import { VerbButtons, type VerbAsk } from "../../x/VerbButtons.tsx"
 import { AGENTS_PATH, connectHref, connectStartOf, type AgentFilters } from "./address.ts"
-import { accessText, daysLeft, expiresSoon, filterRows, labelsOf, type AgentItem } from "./agents-view.ts"
+import { accessText, beyondText, clustersOf, daysLeft, expiresSoon, filterRows, hereText, labelsOf, type AgentItem } from "./agents-view.ts"
 import type { AgentSourcesRead } from "./contract.ts"
 import { Lane, LaneKey, LanePass, useLaneMotion, useWide, type Join } from "./Lane.tsx"
-import { laneLevel, laneOfPath, lastOf, meetingOf, reachIn, REST, type Last, type Reach } from "./lanes.ts"
+import { laneLevel, laneOfPath, lastOf, meetingOf, reachIn, REST, rowsIn, type Last, type Reach } from "./lanes.ts"
 import { rowName } from "./sources.ts"
 import { AGENTS_STRINGS, type AgentsKey } from "./strings.ts"
 import { useLanes } from "./use-lanes.ts"
@@ -44,6 +49,7 @@ import { Also } from "../../x/Also.tsx"
 export type AgentListProps = PageProps & {
   /** `undefined` while the first read runs, and when it failed (`error`). */
   readonly read: AgentSourcesRead | undefined
+  /** Every row of the account: the list keeps those of the Space in view. */
   readonly rows: readonly AgentItem[]
   readonly error?: { readonly error: unknown } | undefined
   readonly filters: AgentFilters
@@ -57,7 +63,8 @@ export type AgentListProps = PageProps & {
 }
 
 type Group = AgentItem["group"]
-type Row = { readonly id: string; readonly group: Group; readonly item?: AgentItem; readonly count?: number }
+/** `item`: one agent, key or host. `cluster`: one client with several connections. Neither: the head of a group. */
+type Row = { readonly id: string; readonly group: Group; readonly item?: AgentItem; readonly nested?: true; readonly cluster?: readonly AgentItem[]; readonly count?: number }
 
 const GROUPS: readonly { readonly id: Group; readonly label: AgentsKey }[] = [
   { id: "agent", label: "group.agents" }, { id: "key", label: "group.keys" }, { id: "host", label: "group.found" },
@@ -70,9 +77,10 @@ const DID: Readonly<Record<ReturnType<typeof agentActionOf>, AgentsKey>> = {
   "memory.read": "did.memoryRead", "other": "did.other",
 }
 const idOf = (row: Row): string => row.id
+const clusterId = (first: AgentItem, language: Language): string => `client:${first.personId ?? ""}:${rowName(first, language)}`
 
-/** What could not be read, each part by its name. */
-function useMissing(read: AgentSourcesRead | undefined): readonly string[] {
+/** What could not be read, each part by its name. In a list of one Space the members of the others are no part of it. */
+function useMissing(read: AgentSourcesRead | undefined, here: Space | undefined): readonly string[] {
   const { t, language } = useI18n()
   const s = useStrings(AGENTS_STRINGS)
   return useMemo(() => {
@@ -82,18 +90,22 @@ function useMissing(read: AgentSourcesRead | undefined): readonly string[] {
     if (read.signIn === "failed") lines.push(s("part.signin"))
     for (const problem of read.read?.problems ?? []) {
       if (problem.part === "members") {
-        const names = joinNames(problem.spaces, language)
-        lines.push(problem.spaces.length === 1 ? t("agentKeys.problem.membersOne", { names }) : t("agentKeys.problem.members", { count: problem.spaces.length, names }))
+        const unread = here === undefined ? problem.spaces : read.read?.members.has(here.id) === true ? [] : [here.name]
+        const names = joinNames(unread, language)
+        if (unread.length > 0) lines.push(unread.length === 1 ? t("agentKeys.problem.membersOne", { names }) : t("agentKeys.problem.members", { count: unread.length, names }))
       } else lines.push(t(problem.part === "clients" ? "agentKeys.problem.clients" : "agentKeys.problem.principals"))
     }
     if (read.read?.truncated === true) lines.push(s("part.cut"))
-    if ((read.read?.spacesSkipped ?? 0) > 0) lines.push(t("agentKeys.spacesSkipped", { count: read.read?.spacesSkipped ?? 0 }))
-    return lines.length > 0 ? lines : [s("part.title")]
-  }, [read, t, language, s])
+    const skipped = read.read?.spacesSkipped ?? 0
+    if (skipped > 0 && (here === undefined || read.read?.members.has(here.id) !== true)) lines.push(t("agentKeys.spacesSkipped", { count: skipped }))
+    // All that is missing is the members of other Spaces: this list is whole.
+    const elsewhere = here !== undefined && (skipped > 0 || read.read?.problems.some((problem) => problem.part === "members") === true)
+    return lines.length > 0 || elsewhere ? lines : [s("part.title")]
+  }, [read, here, t, language, s])
 }
 
 export function AgentList(p: AgentListProps) {
-  const { api, session, space, read, rows, filters, openRow, onChanged, onOrder } = p
+  const { api, session, space, read, filters, openRow, onChanged, onOrder } = p
   const { t, language } = useI18n()
   const s = useStrings(AGENTS_STRINGS)
   const { params, set } = useAddress()
@@ -102,9 +114,18 @@ export function AgentList(p: AgentListProps) {
   const self = session.principal_id
   const expiring = filters.expiring && !filters.revoked
   const [closed, setClosed] = useState<ReadonlySet<string>>(NO_IDS)
+  const [opened, setOpened] = useState<ReadonlySet<string>>(NO_IDS)
   const [ticked, setTicked] = useState<ReadonlySet<string>>(NO_IDS)
   const [ask, setAsk] = useState<VerbAsk | undefined>(undefined)
   const [focused, setFocused] = useState<string | undefined>(undefined)
+
+  // ---- The Space in view ----
+  // An account without a Space has no list but the whole one.
+  const all = filters.all || (space === undefined && p.spaces === "none")
+  const inView = all ? undefined : space
+  const spaceId = inView?.id
+  const viewer = useMemo(() => ({ principalId: self, space: read?.spaces.find((one) => one.id === spaceId) }), [self, read, spaceId])
+  const rows = useMemo<readonly AgentItem[]>(() => (spaceId === undefined ? p.rows : rowsIn(p.rows, read?.read, spaceId, viewer)), [p.rows, read, spaceId, viewer])
 
   // ---- The rows ----
   const kept = useMemo(
@@ -114,8 +135,17 @@ export function AgentList(p: AgentListProps) {
   const shown = useMemo<readonly Row[]>(() => GROUPS.flatMap(({ id }) => {
     const items = kept.filter((row) => row.group === id)
     if (items.length === 0) return []
-    return [{ id: `group:${id}`, group: id, count: items.length }, ...(closed.has(id) ? [] : items.map((item) => ({ id: item.id, group: id, item })))]
-  }), [kept, closed])
+    const clusters = clustersOf(items, language)
+    return [{ id: `group:${id}`, group: id, count: clusters.length }, ...(closed.has(id) ? [] : clusters.flatMap((cluster): readonly Row[] => {
+      const [first] = cluster
+      if (first === undefined) return []
+      if (cluster.length === 1) return [{ id: first.id, group: id, item: first }]
+      const head = clusterId(first, language)
+      // The record in the inspector stays in the list.
+      const open = opened.has(head) || cluster.some((item) => item.id === openRow?.id)
+      return [{ id: head, group: id, cluster }, ...(open ? cluster.map((item) => ({ id: item.id, group: id, item, nested: true as const })) : [])]
+    }))]
+  }), [kept, closed, opened, openRow?.id, language])
   const order = useMemo(() => shown.flatMap((row) => (row.item?.open === undefined ? [] : [row.id])), [shown])
   useEffect(() => { onOrder(order) }, [order, onOrder])
   const byId = useMemo(() => new Map(shown.map((row) => [row.id, row])), [shown])
@@ -126,14 +156,14 @@ export function AgentList(p: AgentListProps) {
   // Once drawn they are followed on, also while an open record leaves no room for them.
   const [asked, setAsked] = useState(false)
   useEffect(() => { if (wide) setAsked(true) }, [wide])
-  const found = useLanes(api, space?.id, read === undefined ? undefined : rows, { enabled: asked, logs: manages, cli: edition.name === "local" })
+  const found = useLanes(api, spaceId, read === undefined ? undefined : rows, { enabled: asked, logs: manages, cli: edition.name === "local" })
   const lanes = wide ? found ?? undefined : undefined
   const drawn = useMemo(() => {
     if (lanes === undefined) return undefined
     const reach = new Map<string, Reach>()
     const last = new Map<string, Last>()
     for (const { item } of shown) {
-      const may = item === undefined ? undefined : reachIn(item, read?.read, lanes.spaceId)
+      const may = item === undefined ? undefined : reachIn(item, read?.read, lanes.spaceId, viewer)
       if (item === undefined || may === undefined) continue
       reach.set(item.id, may)
       const did = lastOf(item, lanes.changes.get(item.id), lanes.logs, lanes.spaceId)
@@ -146,7 +176,7 @@ export function AgentList(p: AgentListProps) {
       for (let index = from ?? 0; index <= (to ?? -1); index += 1) joins.set(shown[index]?.id ?? "", index === from ? "start" : index === to ? "end" : "through")
     }
     return { reach, last, meeting, joins }
-  }, [lanes, shown, read])
+  }, [lanes, shown, read, viewer])
   useLaneMotion(box, lanes)
   const paused = useLivePaused()
   const feed = useLiveState()
@@ -177,9 +207,9 @@ export function AgentList(p: AgentListProps) {
   useEffect(() => { offerVerbs(inHand.length === 0 ? undefined : hand) }, [inHand, hand])
   useEffect(() => () => { offerVerbs(undefined) }, [])
 
-  const filtered = filters.q !== "" || filters.kind !== undefined || filters.space !== undefined || (filters.access !== undefined && !filters.revoked) || expiring
+  const filtered = filters.q !== "" || filters.kind !== undefined || (filters.access !== undefined && !filters.revoked) || expiring
   const clearFilters = useCallback(() => {
-    set({ q: undefined, kind: undefined, space: undefined, access: undefined, expiring: undefined }, { replace: true })
+    set({ q: undefined, kind: undefined, access: undefined, expiring: undefined }, { replace: true })
   }, [set])
   useKeys("page", {
     Escape: () => {
@@ -194,14 +224,18 @@ export function AgentList(p: AgentListProps) {
   // ---- The bar ----
   const ended = rows.filter((row) => row.status !== "active").length
   const soon = rows.filter((row) => expiresSoon(row)).length
-  const complete = read?.complete === true
-  const spaces = useMemo(() => {
-    const names = new Map((read?.spaces ?? []).map((item) => [item.id, item.name]))
-    return [...names].map(([id, label]) => ({ id, label }))
-  }, [read])
+  const missing = useMissing(read, inView)
+  const complete = read !== undefined && missing.length === 0
+  // What the filter leaves of the account, and how much works, or ended, that is not in this list.
+  const everywhere = useMemo(() => (all ? [] : filterRows(p.rows, filters, { expiring, language, self, you: s("you") }).filter((row) => row.kind !== "host")), [all, p.rows, filters, expiring, language, self, s])
+  const outside = useMemo(() => {
+    const listed = new Set(rows.map((row) => row.id))
+    return all ? [] : p.rows.filter((row) => row.kind !== "host" && !listed.has(row.id))
+  }, [all, p.rows, rows])
+  const { spaces: known } = useSpaces(api)
+  const switchable = space !== undefined && (filters.all || (known?.length ?? 0) > 1 || outside.length > 0)
   const groups: readonly PickGroup[] = [
     ...(manages ? [{ id: "kind", label: s("filter.kind"), options: [{ id: "agent", label: s("group.agents") }, { id: "key", label: s("group.keys") }] }] : []),
-    ...(spaces.length > 0 ? [{ id: "space", label: s("filter.space"), options: spaces }] : []),
     ...(filters.revoked ? [] : [{ id: "access", label: s("filter.access"), options: (["write", "review", "read"] as const).map((id) => ({ id, label: s(`level.${id}`) })) }]),
   ]
   const here = typeof location === "undefined" ? { pathname: AGENTS_PATH, search: "" } : { pathname: location.pathname, search: params.toString() }
@@ -222,11 +256,16 @@ export function AgentList(p: AgentListProps) {
             value: filters.q, label: s("filter"), onChange: (value) => { set({ q: value === "" ? undefined : cutKeys(value) }, { replace: true }) },
             found: filters.q === "" || read === undefined ? undefined : s("found", { n: kept.length }),
           }}
-          left={groups.length === 0 ? undefined : (
-            <FilterPicker
-              label={t("x.filter")} groups={groups} values={{ kind: filters.kind, space: filters.space, access: filters.revoked ? undefined : filters.access }}
-              onPick={(group, option) => { set({ [group]: option }) }}
-            />
+          left={(
+            <>
+              {switchable && <ScopeSwitch name={space.name} all={filters.all} />}
+              {groups.length > 0 && (
+                <FilterPicker
+                  label={t("x.filter")} groups={groups} values={{ kind: filters.kind, access: filters.revoked ? undefined : filters.access }}
+                  onPick={(group, option) => { set({ [group]: option }) }}
+                />
+              )}
+            </>
           )}
           chips={manages && !filters.revoked ? [{
             id: "expiring", label: s("expiring"), tone: "bad", on: expiring, onToggle: () => { set({ expiring: expiring ? undefined : "1" }, { replace: true }) },
@@ -249,6 +288,7 @@ export function AgentList(p: AgentListProps) {
 
   // ---- The table ----
   const muted = (text: string) => <span>{text}</span>
+  const accessOf = (item: AgentItem): string => (item.here === undefined ? accessText(item.access, s) : joinParts([hereText(item.here, s), beyondText(item, s)], language))
   const accessCell = (item: AgentItem): ReactNode => {
     if (item.found !== undefined) {
       return (
@@ -259,7 +299,7 @@ export function AgentList(p: AgentListProps) {
       )
     }
     if (item.status !== "active") return muted(s(`status.${item.status}`))
-    const phrase = accessText(item.access, s)
+    const phrase = accessOf(item)
     const labels = labelsOf(item)
     const whole = joinParts([phrase, labels], language)
     return <span title={whole}>{whole}</span>
@@ -278,7 +318,14 @@ export function AgentList(p: AgentListProps) {
     const last = drawn.last.get(item.id)
     const labels = labelsOf(item)
     const said = joinParts([labels, last === undefined ? undefined : didText(last)], language)
-    return <span className="x-agt-last" data-last={last === undefined ? undefined : `${last.kind} ${last.at}`} title={last?.kind === "change" ? shownPath(last.path) : said}>{said}</span>
+    const beyond = beyondText(item, s)
+    const full = joinParts([last?.kind === "change" ? shownPath(last.path) : said, beyond], language)
+    return (
+      <span className="x-agt-last" data-last={last === undefined ? undefined : `${last.kind} ${last.at}`} title={full}>
+        {said !== "" && <span>{said}</span>}
+        {beyond !== undefined && <span className="x-agt-beyond">{said === "" ? beyond.charAt(0).toLocaleUpperCase() + beyond.slice(1) : `${partGap(language)}${beyond}`}</span>}
+      </span>
+    )
   }
   const lane = (id: string, head: string): Column<Row> => ({
     id: `lane:${id}`, head, ownHead: true, width: "minmax(56px, 1fr)", phone: "hide",
@@ -296,20 +343,21 @@ export function AgentList(p: AgentListProps) {
       )
     },
   })
-  const seenAt = (item: AgentItem): string | undefined => drawn?.last.get(item.id)?.at ?? item.lastSeenAt
+  // The last action is of this Space, a later request may have been for another one.
+  const seenAt = (item: AgentItem): string | undefined => [drawn?.last.get(item.id)?.at, item.lastSeenAt].filter((at) => at !== undefined).toSorted((a, b) => Date.parse(a) - Date.parse(b)).at(-1)
   const { others = [], more = false, loose = false } = lanes?.folders ?? {}
   const columns: readonly Column<Row>[] = [
     ...(lanes === undefined ? [] : [
       ...lanes.folders.shown.map((name) => lane(name, name)),
       ...(others.length > 0 || more ? [lane(REST, s(more ? "lane.more" : "lane.others", { n: others.length }))] : loose ? [lane(REST, s("lane.top"))] : []),
     ]),
-    lanes !== undefined ? { id: "last", head: s("col.last"), width: "minmax(180px, 2fr)", phone: "line", cell: (row) => (row.item === undefined ? null : lastCell(row.item)) }
-    : { id: "access", head: s("col.access"), width: "minmax(180px, 2fr)", phone: "line", cell: (row) => (row.item === undefined ? null : accessCell(row.item)) },
+    lanes !== undefined ? { id: "last", head: s("col.last"), width: "minmax(180px, 2fr)", phone: "line", cell: (row) => (row.cluster !== undefined ? clusterBeyond(row.cluster) : row.item === undefined ? null : lastCell(row.item)) }
+    : { id: "access", head: s("col.access"), width: "minmax(180px, 2fr)", phone: "line", cell: (row) => (row.cluster !== undefined ? clusterAccess(row.cluster) : row.item === undefined ? null : accessCell(row.item)) },
     {
       id: "seen", head: s("col.seen"), width: "88px", hideBelow: 700, phone: "hide",
-      cell: ({ item }) => {
-        if (item === undefined || item.kind === "host") return null
-        const at = seenAt(item)
+      cell: ({ item, cluster }) => {
+        if (cluster === undefined && (item === undefined || item.kind === "host")) return null
+        const at = (cluster ?? (item === undefined ? [] : [item])).flatMap((one) => seenAt(one) ?? []).toSorted().at(-1)
         return at === undefined ? muted("–") : <span title={formatTimestamp(at, language)}>{ageText(at, language)}</span>
       },
     },
@@ -317,8 +365,15 @@ export function AgentList(p: AgentListProps) {
       ? { id: "ended", head: s("col.ended"), width: "76px", align: "end", phone: "side", cell: ({ item }) => (item?.endedAt === undefined ? null : <span title={formatTimestamp(item.endedAt, language)}>{formatShortDate(item.endedAt, language)}</span>) }
       : { id: "expires", head: s("col.expires"), width: "72px", align: "end", phone: "side", cell: ({ item }) => (item === undefined ? null : expiryCell(item)) },
   ]
+  const clusterAccess = (cluster: readonly AgentItem[]): ReactNode => {
+    const phrases = new Set(cluster.map((item) => (item.status === "active" ? accessOf(item) : s(`status.${item.status}`))))
+    return muted(phrases.size === 1 ? [...phrases][0] ?? "" : s("cluster.mixed"))
+  }
+  /** A closed group row draws no lanes: that one of its connections reaches more is said all the same. */
+  const clusterBeyond = (cluster: readonly AgentItem[]): ReactNode => (cluster.some((item) => beyondText(item, s) !== undefined) ? clusterAccess(cluster) : null)
   const hostHref = (item: AgentItem): string => withFilters(connectHref(connectStartOf(item.found?.host ?? "")), here)
-  const nameOf = (row: Row): string => (row.item === undefined ? s(GROUPS.find((group) => group.id === row.group)?.label ?? "group.agents") : rowName(row.item, language))
+  const nameOf = (row: Row): string => (row.cluster?.[0] !== undefined ? rowName(row.cluster[0], language)
+    : row.nested === true && row.item?.keyName !== undefined ? row.item.keyName : row.item === undefined ? s(GROUPS.find((group) => group.id === row.group)?.label ?? "group.agents") : rowName(row.item, language))
   const linkOf = (row: Row): string => {
     const { item } = row
     if (item === undefined) return `${AGENTS_PATH}${here.search === "" ? "" : `?${here.search}`}`
@@ -326,13 +381,26 @@ export function AgentList(p: AgentListProps) {
   }
   const afterName = (row: Row): ReactNode => {
     const { item } = row
+    if (row.cluster?.[0] !== undefined) {
+      const [first] = row.cluster
+      const whose = first.personId === self ? s("you") : first.person
+      return <Also className="x-agt-who">{joinParts([whose, s("cluster.count", { n: row.cluster.length })].filter((part) => part !== undefined), language)}</Also>
+    }
     if (item === undefined) return <span className="x-row-after x-num">{tallyText(row.group === "host" ? exactly(row.count ?? 0) : tallyOf(row.count ?? 0, complete), language)}</span>
     const who = item.personId === undefined ? undefined : item.personId === self ? s("you") : item.person
     // Two agents of one name: the day each connected tells them apart.
-    const extra = [who, item.twin === true && item.createdAt !== undefined ? formatShortDate(item.createdAt, language) : undefined, item.older === true ? s("older") : undefined].filter((part) => part !== undefined)
+    const extra = [row.nested === true ? undefined : who, row.nested === true ? undefined : item.keyName, (item.twin === true || row.nested === true) && item.createdAt !== undefined ? formatShortDate(item.createdAt, language) : undefined, item.older === true ? s("older") : undefined].filter((part) => part !== undefined)
     return extra.length === 0 ? null : <Also className="x-agt-who">{joinParts(extra, language)}</Also>
   }
   const toggle = (row: Row) => {
+    if (row.cluster !== undefined) {
+      setOpened((now) => {
+        const next = new Set(now)
+        if (!next.delete(row.id)) next.add(row.id)
+        return next
+      })
+      return
+    }
     setClosed((now) => {
       const next = new Set(now)
       if (!next.delete(row.group)) next.add(row.group)
@@ -340,16 +408,20 @@ export function AgentList(p: AgentListProps) {
     })
   }
 
-  const missing = useMissing(read)
   const clear = <button type="button" className="x-button" onClick={clearFilters}>{t("common.clearFilters")}</button>
+  // What the list of this Space leaves out, in the view it is in: what works, or what ended.
+  const elsewhere = outside.filter((row) => (row.status !== "active") === filters.revoked)
+  const alone = inView !== undefined && !filters.revoked && elsewhere.length > 0 && !rows.some((row) => row.kind !== "host" && row.status === "active")
+  const noneHere = inView === undefined ? "" : s("none.here", { space: inView.name, n: tallyText(tallyOf(elsewhere.length, complete), language) })
   const state: BoardState = p.error !== undefined ? { kind: "error", title: s("failed"), message: reasonOfError(p.error.error, t, language), retry: onChanged }
     // With room for the lanes the list waits for them: nothing moves aside when they come.
-    : read === undefined || (wide && space !== undefined && found === undefined) || (wide && !asked) ? { kind: "loading" }
+    : read === undefined || (wide && spaceId !== undefined && found === undefined) || (wide && !asked) ? { kind: "loading" }
       : shown.length > 0 ? { kind: "ready" }
         : !manages && read.signIn === "none" ? { kind: "denied", title: s("denied") }
-          : filtered && rows.length > 0 ? { kind: "empty", title: s("none"), action: clear }
+          : filtered && p.rows.length > 0 ? { kind: "empty", title: s("none"), action: <>{clear}{everywhere.length > 0 && <SeeAll />}</> }
+            : alone ? { kind: "empty", title: noneHere, action: <SeeAll /> }
             : !complete ? { kind: "empty", title: s("none.unread") }
-              : filters.revoked ? { kind: "empty", title: s("none.ended") }
+              : filters.revoked ? { kind: "empty", title: s("none.ended"), ...(elsewhere.length > 0 ? { action: <SeeAll /> } : {}) }
                 : rows.length > 0 ? { kind: "empty", title: s("none.active") }
                   : { kind: "empty", title: s(manages ? "empty" : "empty.member") }
 
@@ -364,6 +436,8 @@ export function AgentList(p: AgentListProps) {
               <button type="button" className="x-link" onClick={onChanged}>{t("common.retry")}</button>
             </div>
           )}
+          {/* Only what could be connected is listed: the Space itself has no agent yet. */}
+          {alone && !filtered && state.kind === "ready" && <div className="x-agt-unread x-agt-none"><span>{noneHere}</span><SeeAll /></div>}
           <div
             ref={box} className="x-agt-list"
             onClickCapture={(event) => {
@@ -379,9 +453,10 @@ export function AgentList(p: AgentListProps) {
           >
             <List<Row>
               rows={shown} idOf={idOf} nameOf={nameOf} hrefOf={linkOf} columns={columns} label={s("title")} state={state} openId={openRow?.id}
-              tree={{ levelOf: (row) => (row.item === undefined ? 0 : 1), expanded: (row) => (row.item === undefined ? !closed.has(row.group) : undefined), toggle }}
+              tree={{ levelOf: (row) => (row.nested === true ? 2 : row.item === undefined && row.cluster === undefined ? 0 : 1),
+                expanded: (row) => (row.cluster !== undefined ? opened.has(row.id) || row.cluster.some((item) => item.id === openRow?.id) : row.item === undefined ? !closed.has(row.group) : undefined), toggle }}
               iconOf={(row): IconName => (row.group === "key" ? "key" : "agent")} afterName={afterName}
-              markOf={(row) => (row.item === undefined ? undefined : tickable.includes(row.item) ? undefined : "fixed")}
+              markOf={(row) => (row.cluster !== undefined ? "fixed" : row.item === undefined ? undefined : tickable.includes(row.item) ? undefined : "fixed")}
               onFocusRow={(row) => { setFocused(row?.id) }}
               {...(lanes !== undefined && state.kind === "ready" ? { foot: <LaneKey /> } : {})}
               {...(tickable.length > 0 ? { selected, onSelect: select } : {})}

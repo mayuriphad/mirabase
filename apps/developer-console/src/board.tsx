@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { ApiError, type Api, type ApiKey, type ListKind, type OnboardingState, type Page, type Space } from "./api.ts"
+import { ApiError, SNAPSHOT_PAGES, type Api, type ApiKey, type ListKind, type OnboardingState, type Page, type Space } from "./api.ts"
 import { lookup, useI18n, type Language, type MessageKey } from "./i18n.ts"
 import { FILE_STATE_LABEL, fileStateOf, type Stage } from "./processing.ts"
 import {
@@ -40,11 +40,18 @@ export type Board = {
   readonly extrasUnread: boolean
   readonly loading: boolean
   readonly error: string
-  /** The API's error code when `error` is the generic sentence for a code the console has no text for (`errorCodeOf`). */
+  /** The unrecognised API error code, or a timeout for the Memory page's list-specific retry. */
   readonly errorCode: string | undefined
   /** 服务端还不让登录会话读数据面：三种视图都是空的，要说清楚原因，而不是显示“没有文件”。 */
   readonly denied: boolean
   readonly reload: () => void
+  /**
+   * With `filesApart`: the last read of the files stopped on an error, so `snapshot.entries` may lack some. It stays
+   * set while `retryFiles` reads again (`filesReading`).
+   */
+  readonly filesUnread: boolean
+  readonly filesReading: boolean
+  readonly retryFiles: () => void
   /** 处理进度轮询读到的新 Entry：只换这一份，目录树和记忆不动，也不进加载状态。规则见 `mergeEntries`。 */
   readonly mergeEntries: (entries: readonly Entry[], reachedEnd: boolean) => void
   /** 接着读一份列表（再读一批，`batchSize`：记忆 100 条，文件 300 个）。读完了的列表没有“加载更多”。 */
@@ -110,13 +117,39 @@ const extrasOf = () => (keptExtras?.owner === spaceStoreOwner() ? keptExtras : u
 /** Every list a board can hold. */
 const LISTS: readonly ListKind[] = ["tree", "entries", ...MEMORY_LISTS]
 
-export function useBoard(api: Api, options: { /** Read the memories no longer in effect too (`HISTORY_LISTS`). */ readonly history?: boolean } = {}): Board {
+/** The snapshot with these files, read as far as `next` (none: to their end). */
+function withEntries(snapshot: Snapshot, entries: readonly Entry[], next: string | undefined): Snapshot {
+  const { entries: _before, ...rest } = snapshot.more
+  const more = next === undefined ? rest : { ...rest, entries: next }
+  return { ...snapshot, entries, more, truncated: Object.keys(more).length > 0 }
+}
+
+export function useBoard(api: Api, options: {
+  readonly history?: boolean
+  /** When supplied, fetch missing history for these views separately from the first page. */
+  readonly historyLists?: readonly MemoryList[]
+  readonly keys?: boolean
+  /**
+   * The files are read on their own: the memories are shown without waiting for them, and a file list that fails leaves
+   * the memories standing (`filesUnread`). The file tree is not read.
+   */
+  readonly filesApart?: boolean
+  /**
+   * The Space of the page. The shell draws the page of another Space before the store has adopted it from the address,
+   * so what the store names is no answer to which lists to read.
+   */
+  readonly spaceId?: string | undefined
+} = {}): Board {
   const history = options.history === true
+  const wantsKeys = options.keys !== false
+  const filesApart = options.filesApart === true
+  const requested = options.historyLists
+  const eager = history && requested === undefined
   const errorText = useErrorText()
   const shared = useSpaces(api)
   const spaces = shared.spaces ?? []
   // The remembered Space is known before the list arrives, so its kept copy can be drawn on the first frame.
-  const [spaceId, setSpaceId] = useState<string | undefined>(() => shared.current?.id ?? shared.currentId)
+  const [spaceId, setSpaceId] = useState<string | undefined>(() => options.spaceId ?? shared.current?.id ?? shared.currentId)
   const kept = spaceId === undefined ? undefined : keptBoards.get(keptKey(spaceId))
   const [snapshot, setSnapshot] = useState<Snapshot>(() => kept?.snapshot ?? EMPTY_SNAPSHOT)
   const [keys, setKeys] = useState<readonly ApiKey[]>(() => extrasOf()?.keys ?? [])
@@ -128,6 +161,7 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
   const [denied, setDenied] = useState(false)
   const [loadingMore, setLoadingMore] = useState<ListKind | undefined>(undefined)
   const generation = useRef(0)
+  const [loadedGeneration, setLoadedGeneration] = useState(0)
   // The Space the board shows now: an action's answer, or an Undo, that belongs to another Space refreshes nothing here.
   const shownSpace = useRef(spaceId)
   shownSpace.current = spaceId
@@ -141,6 +175,43 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
   }, [])
   // Refreshes asked for: of two, the one asked for later has the later word.
   const refreshRun = useRef(0)
+
+  const [filesUnread, setFilesUnread] = useState(false)
+  const [filesReading, setFilesReading] = useState(false)
+  const fileRun = useRef(0)
+  // Page by page: the files of the pages before one that fails are kept.
+  const readFiles = useCallback(async (from: string) => {
+    fileRun.current += 1
+    const run = fileRun.current
+    setFilesReading(true)
+    try {
+      const read: Entry[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < SNAPSHOT_PAGES; page += 1) {
+        const batch = await api.more("entries", from, cursor, 1)
+        if (run !== fileRun.current) return
+        read.push(...batch.items)
+        cursor = batch.next
+        const next = cursor
+        const last = next === undefined || page === SNAPSHOT_PAGES - 1
+        const items = [...read]
+        // What was held stays until the read ends, then only what was read.
+        setSnapshot((current) => withEntries(current, last ? items : appendUnique(items, current.entries), next))
+        if (last) break
+      }
+      setFilesUnread(false)
+    } catch {
+      if (run === fileRun.current) setFilesUnread(true)
+    } finally {
+      if (run === fileRun.current) setFilesReading(false)
+    }
+  }, [api])
+  useEffect(() => {
+    if (!filesApart) return
+    setFilesUnread(false)
+    if (spaceId !== undefined) void readFiles(spaceId)
+    return () => { fileRun.current += 1 }
+  }, [filesApart, spaceId, readFiles])
 
   const load = useCallback(async (wanted: string | undefined, options: { readonly force?: boolean } = {}) => {
     generation.current += 1
@@ -160,12 +231,14 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
     setErrorCode(undefined)
     // The Space's own lists are read beside the list of Spaces and keys, not after them: one round trip less on
     // every open and every switch. Used only when the list confirms that Space; otherwise it is read again below.
-    const early = target === undefined ? undefined : { id: target, read: api.snapshot(target, { history }) }
+    const early = target === undefined ? undefined : { id: target, read: api.snapshot(target, { history: eager, files: !filesApart }) }
     early?.read.catch(() => undefined)
+    // Whether an error below is of the Space's own lists, not of the list of Spaces.
+    let ofLists = false
     try {
-      const [spaceList, keyPage] = await Promise.all([loadSpaces(api, { force: options.force === true }), adminOnly(api.listKeys())])
+      const [spaceList, keyPage] = await Promise.all([loadSpaces(api, { force: options.force === true }), wantsKeys ? adminOnly(api.listKeys()) : undefined])
       if (mine !== generation.current) return
-      setExtrasUnread(keyPage === undefined)
+      setExtrasUnread(wantsKeys && keyPage === undefined)
       if (keyPage !== undefined) {
         const liveKeys = keyPage.data.filter((key) => key.revoked_at === undefined)
         const allKeys = keyPage.next_cursor === undefined
@@ -179,17 +252,27 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
         setSnapshot(EMPTY_SNAPSHOT)
         return
       }
+      if (filesApart && space.id !== target) {
+        // Another Space than the one drawn: its files may arrive first, and must not join the ones of that Space.
+        setSnapshot(EMPTY_SNAPSHOT)
+        setLoading(true)
+      }
+      ofLists = true
       try {
-        const next = await (early !== undefined && early.id === space.id ? early.read : api.snapshot(space.id, { history }))
+        const next = await (early !== undefined && early.id === space.id ? early.read : api.snapshot(space.id, { history: eager, files: !filesApart }))
         if (mine !== generation.current) return
         // A memory list that a refresh has read since this read began stays as the refresh left it: that read is the
         // later one. Every other list is this read's, and a "load more" asked for on the kept copy of one is dropped.
         // (Where the Space read is not the one that was shown, no list held is its own.)
         const refreshed = target === undefined || space.id === target ? MEMORY_LISTS.filter((list) => listTurn.current[list] !== turnsBefore[list]) : []
         replaced(LISTS.filter((kind) => !(refreshed as readonly ListKind[]).includes(kind)))
-        setSnapshot((current) => refreshed.reduce((merged, list) => withList(merged, list, listOf(current, list)), next))
+        setSnapshot((current) => refreshed.reduce(
+          (merged, list) => withList(merged, list, listOf(current, list)),
+          filesApart ? withEntries(next, current.entries, current.more.entries) : next,
+        ))
         setDenied(false)
-        if (refreshed.length === 0) keptBoards.set(keptKey(space.id), { snapshot: next })
+        // With the files apart `next` has none: the effect below keeps the joined copy.
+        if (refreshed.length === 0 && !filesApart) keptBoards.set(keptKey(space.id), { snapshot: next })
       } catch (caught) {
         if (!(caught instanceof ApiError && caught.code === "api_key_required")) throw caught
         if (mine !== generation.current) return
@@ -203,14 +286,47 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
         const stale = (history ? MEMORY_LISTS : ["memories" as const]).filter((list) => listTurn.current[list] === turnsBefore[list])
         setSnapshot((current) => stale.reduce((next, list) => withList(next, list, { ...listOf(next, list), failed: true }), current))
         setError(errorText(caught))
-        setErrorCode(errorCodeOf(caught))
+        setErrorCode(filesApart && ofLists && caught instanceof ApiError && caught.code === "deadline_exceeded" ? caught.code : errorCodeOf(caught))
       }
     } finally {
-      if (mine === generation.current) setLoading(false)
+      if (mine === generation.current) {
+        setLoadedGeneration(mine)
+        setLoading(false)
+      }
     }
-  }, [api, errorText, history, replaced])
+  }, [api, errorText, history, eager, wantsKeys, filesApart, replaced])
 
   useEffect(() => { void load(spaceId) }, [load])
+  const asked = options.spaceId
+  useEffect(() => {
+    if (asked === undefined || asked === shownSpace.current) return
+    if (!keptBoards.has(keptKey(asked))) {
+      setSpaceId(asked)
+      setSnapshot(EMPTY_SNAPSHOT)
+      setDenied(false)
+    }
+    void load(asked)
+  }, [asked])
+  // Changing the filter must not restart the current list or discard its cursor.
+  // A failure remains unread until an explicit retry, including across view switches.
+  const fetching = useRef<Partial<Record<MemoryList, number>>>({})
+  useEffect(() => {
+    // A failed snapshot marks every list unread. A pagination error belongs only to the page that failed.
+    if (!history || !requested || loadedGeneration !== generation.current || loading || denied || spaceId === undefined) return
+    const mine = generation.current
+    for (const list of requested) {
+      if (list === "memories" || snapshot[list] !== undefined || snapshot.unread?.includes(list) || fetching.current[list] === mine) continue
+      fetching.current[list] = mine
+      const turn = listTurn.current[list]
+      void api.more(list, spaceId, undefined, 1).catch(() => undefined).then((batch) => {
+        if (mine !== generation.current) return
+        delete fetching.current[list]
+        if (listTurn.current[list] !== turn) return
+        replaced([list])
+        setSnapshot((current) => withList(current, list, batch === undefined ? { failed: true } : { ...batch, failed: false }))
+      })
+    }
+  }, [api, spaceId, history, requested, snapshot, loadedGeneration, loading, denied, replaced])
   // Keep what the page has now (polls, "load more") for the next page that opens this Space.
   useEffect(() => {
     if (spaceId !== undefined && !loading && !denied) keptBoards.set(keptKey(spaceId), { snapshot })
@@ -267,7 +383,9 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
     const run = refreshRun.current
     setRefreshes(run)
     // A review, a correction or an edit moves a memory from the default list to a history list: they are read together.
-    const lists: readonly MemoryList[] = history ? MEMORY_LISTS : ["memories"]
+    const lists: readonly MemoryList[] = history ? MEMORY_LISTS.filter((list) =>
+      eager || list === "memories" || latest.current[list] !== undefined || latest.current.unread?.includes(list) || fetching.current[list] === mine,
+    ) : ["memories"]
     // From the start, as far as the list was held: a memory closed just now is as old as it was written, so it can be
     // anywhere in its new list, and one page merged into the rest would leave it out and the count one short.
     const pagesOf = (list: MemoryList) => Math.min(REFRESH_PAGES, Math.max(1, Math.ceil((latest.current[list]?.length ?? 0) / 100)))
@@ -287,7 +405,7 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
     })
     lastRefresh.current = done
     return done
-  }, [api, spaceId, history, replaced])
+  }, [api, spaceId, history, eager, replaced])
 
   // A copy kept from the Memory page holds history lists; a board that does not ask for them leaves them out. The joined
   // memories change only when a memory list does, not on every poll of the files: what reads from them is not asked again.
@@ -324,7 +442,13 @@ export function useBoard(api: Api, options: { /** Read the memories no longer in
     error,
     errorCode,
     denied,
-    reload: () => { void load(spaceId, { force: true }) },
+    reload: () => {
+      void load(spaceId, { force: true })
+      if (filesApart && spaceId !== undefined) void readFiles(spaceId)
+    },
+    filesUnread,
+    filesReading,
+    retryFiles: () => { if (filesApart && spaceId !== undefined && !filesReading) void readFiles(spaceId) },
     mergeEntries: merge,
     loadMore,
     loadingMore,

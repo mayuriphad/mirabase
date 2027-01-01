@@ -22,6 +22,7 @@ import type { HomeSetupProps } from "../edition/types.ts"
 import { guideChoiceMade, publishGuide, readGuideHidden, rememberGuideHidden, useGuideStatus } from "../guide-store.ts"
 import { formatNumber, useI18n, useStrings } from "../i18n.ts"
 import { keptRead, keptWrite } from "../kept.ts"
+import { splitKeys } from "../keys-here.ts"
 import { browserStorage } from "../mcp-toolsets.ts"
 import type { RequestLog } from "../observe/types.ts"
 import { fromSpaceSummary } from "../processing.ts"
@@ -30,11 +31,12 @@ import { placeHref } from "../routes.ts"
 import { writeReason } from "../shell/drop.ts"
 import { heldNow, onSettled, undoHeld, useHeldIds, useSettled } from "../shell/held.ts"
 import { inList, setLivePaused, useLive, useLivePaused } from "../live.ts"
-import { refreshNeeds, useNeeds, useNeedsFailed } from "../shell/needs-store.ts"
+import { refreshNeeds, useNeeds, useNeedsFailed, visitHomeNeeds, wholeIn } from "../shell/needs-store.ts"
 import { askNewSpace } from "../shell/new-space.ts"
 import { askUpload, queueUpload, useUploadQueue } from "../shell/upload-store.ts"
 import { useSpaces } from "../space-store.ts"
 import { useVisit } from "../visit.ts"
+import { decisionWord } from "../x/decision.ts"
 import { followLink, spaceHref, useAddress } from "../x/open.ts"
 import { PageBar } from "../x/PageBar.tsx"
 import type { PageProps } from "../x/types.ts"
@@ -42,7 +44,7 @@ import { useCaps } from "../x/use-caps.ts"
 import { Ask } from "./home/Ask.tsx"
 import { Feed, useFeed } from "./home/Feed.tsx"
 import { momentText, PLACES } from "./home/feed-model.ts"
-import { actionable, dayStart, NEEDS_CAP, usageOf, type NeedsInput, type Usage } from "./home/needs-model.ts"
+import { actionable, daysLeft, dayStart, KEY_DAYS, NEEDS_CAP, usageOf, type NeedsInput, type Usage } from "./home/needs-model.ts"
 import { NeedsYou } from "./home/NeedsYou.tsx"
 import { Setup } from "./home/Setup.tsx"
 import { HOME_STRINGS } from "./home/strings.ts"
@@ -139,12 +141,12 @@ function Note({ last }: { readonly last: string }) {
   const s = useStrings(HOME_STRINGS)
   const paused = useLivePaused()
   const waiting = [...useHeldIds()][0]
-  const verb = useSettled().get(waiting ?? "")?.verb
+  const word = decisionWord(useSettled().get(waiting ?? ""))
   const held = waiting === undefined ? undefined : heldNow()
   if (held === undefined) return <span className="x-home-bar-note" data-testid="home-bar-note">{paused ? s("home.paused") : last}</span>
   return (
     <span className="x-home-bar-note" data-testid="home-bar-note" data-phone="true">
-      {verb === "confirm" ? t("x.status.confirmed") : verb === "reject" ? t("status.rejected") : verb === "correct" ? s("home.corrected") : held.label}
+      {word === undefined ? held.label : t(word)}
       <button type="button" className="x-link" onClick={() => { undoHeld(held.id) }}>{t("x.undo")}</button>
     </span>
   )
@@ -217,9 +219,7 @@ function SpaceHome({ api, session, space, demo }: {
   const retry = useCallback(() => { setTick((n) => n + 1); refreshNeeds() }, [])
   const relist = useCallback(() => { setRelisted((n) => n + 1) }, [])
   const lists = tick + relisted
-  // Home opened again: the needs may be older than what an agent saved meanwhile. The first read is under way itself.
-  const opened = useRef(needs !== undefined || needsFailed)
-  useEffect(() => { if (opened.current) refreshNeeds() }, [])
+  useEffect(visitHomeNeeds, [])
   const visited = useRef(visit.start)
   useEffect(() => {
     if (visited.current === visit.start) return
@@ -241,7 +241,7 @@ function SpaceHome({ api, session, space, demo }: {
   }, [])
   const feed = useFeed(api, space.id, local, lists)
   // `Parsing` becomes `12 passages` while the person looks; a file that hangs is not asked about for ever.
-  const processing = feed.state === "ready" && feed.entries.some((item) => (item.knowledge.state === "readable" || item.knowledge.state === "searchable")
+  const processing = feed.state === "ready" && !feed.pending && feed.entries.some((item) => (item.knowledge.state === "readable" || item.knowledge.state === "searchable")
     && Date.now() - Date.parse(item.file?.modified_at ?? item.created_at) < PROCESSING_FOR_MS)
   useEffect(() => {
     if (!processing || paused) return undefined
@@ -251,7 +251,11 @@ function SpaceHome({ api, session, space, demo }: {
   // Today's requests: an agent whose requests fail is a question.
   const since = useMemo(() => dayStart(new Date()).toISOString(), [visit.start])
   const requests = useAgentRequests(api, { enabled: manager, since, cli: local, tick })
-  const keys = useRead<readonly ApiKey[]>(manager, () => readAllKeys(api), tick)
+  // Only a key that expires soon is a question, here or in another Space.
+  const keys = useRead<Awaited<ReturnType<typeof splitKeys<ApiKey>>>>(manager, () => readAllKeys(api).then((list) => {
+    const at = new Date()
+    return splitKeys(api, space.id, list.filter((key) => key.revoked_at === undefined && (daysLeft(key.expires_at, at) ?? KEY_DAYS + 1) <= KEY_DAYS))
+  }), tick)
   const alerts = useRead<{ readonly rows: readonly BillingAlert[]; readonly more: boolean }>(
     manager && edition.UsageBilling !== undefined,
     () => orOff(api.billingAlerts().then((page) => ({ rows: page.data, more: page.next_cursor !== undefined }))), tick,
@@ -275,7 +279,9 @@ function SpaceHome({ api, session, space, demo }: {
   const agentName = useCallback((row: RequestLog) => requesterName(row, language), [language])
   const input = useMemo<Omit<NeedsInput, "spaceId" | "ignored" | "decided" | "drawn" | "now" | "cap">>(() => ({
     failed: mine.failed, review: mine.review, complete: (needs?.complete ?? true) && !needsFailed,
-    keys: keys.state === "ready" ? keys.value : undefined,
+    completeHere: (needs === undefined || wholeIn(needs, space.id)) && !needsFailed,
+    keys: keys.state === "ready" ? keys.value.here : undefined,
+    otherKeys: keys.state === "ready" ? keys.value.elsewhere.length : undefined,
     requests: requests.state === "ready" ? requests.rows : undefined,
     requestsFrom: requests.state === "ready" ? requests.from : undefined,
     agentName,
@@ -284,9 +290,14 @@ function SpaceHome({ api, session, space, demo }: {
     usage: usage.state === "ready" ? usage.value : undefined,
     spaceNames: names,
     reviews: local ? reviews : undefined,
-  }), [mine, needs?.complete, needsFailed, keys, requests, agentName, alerts, usage, names, local, reviews])
-  const partial = needsFailed || (needs === undefined && waited) || keys.state === "failed" || alerts.state === "failed" || usage.state === "failed"
+  }), [mine, needs, space.id, needsFailed, keys, requests, agentName, alerts, usage, names, local, reviews])
+  const checking = (needs === undefined && !needsFailed) || needs?.failedPending === true || needs?.reviewPending === true
+    || keys.state === "loading" || alerts.state === "loading" || usage.state === "loading"
+  const otherFailure = keys.state === "failed" || alerts.state === "failed" || usage.state === "failed"
     || (all.spaces === undefined && all.error !== undefined)
+  const partial = otherFailure || (needs?.failedUnavailable && needs.reviewUnavailable) ? s("home.needs.partial")
+    : needs?.reviewUnavailable ? s("home.needs.memories") : needs?.failedUnavailable ? s("home.needs.files")
+    : needsFailed ? s("home.needs.partial") : undefined
   // The memories this person is asked about: their rows below carry the question's square.
   const review = useMemo(() => new Set((mine.review ?? []).map((memory) => memory.id)), [mine.review])
 
@@ -298,7 +309,7 @@ function SpaceHome({ api, session, space, demo }: {
   const eligible = manager && !demo && space.access_role !== "viewer"
   const hidden = guide?.principalId === me ? guide.hidden : readGuideHidden(storage, me)
   const chosen = !hidden && guideChoiceMade(storage, me)
-  const empty = feed.state === "ready" && feed.entries.length === 0 && feed.memories.length === 0
+  const empty = feed.state === "ready" && !feed.pending && !feed.unavailable && !feed.stale && feed.entries.length === 0 && feed.memories.length === 0
   const [progress, setProgress] = useState<0 | 1 | 2 | 3 | undefined>(undefined)
   // The steps were all done before this visit and nobody asked for them: the returning layout, nothing written.
   const [skipped, setSkipped] = useState(false)
@@ -400,11 +411,11 @@ function SpaceHome({ api, session, space, demo }: {
         {!setup && (setupMode === "pending" || !revealed) && <Skeleton />}
         {setupMode === "home" && revealed && (
           <>
-            <NeedsYou api={api} space={space} caps={caps} input={input} pathOf={pathOf} partial={partial} onRetry={retry} onChanged={relist} />
+            <NeedsYou api={api} space={space} caps={caps} input={input} pathOf={pathOf} partial={partial} checking={checking} onRetry={otherFailure ? retry : refreshNeeds} onChanged={relist} />
             <Feed
               data={feed} spaceId={space.id} manager={manager} visit={visit.previous} review={review}
               canAdd={canAdd} onUpload={() => { picker.current?.click() }} memberNote={fills ? undefined : s("home.empty.member", { owner: t("x.spaceOwner") })}
-              onRetry={retry}
+              onRetry={relist}
             />
             {processing && <Reading api={api} spaceId={space.id} tick={lists} />}
             <input

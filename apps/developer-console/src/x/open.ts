@@ -7,9 +7,10 @@ import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "rea
 import type { Api, Space } from "../api.ts"
 import { announceNavigation, navigateTo } from "../nav.ts"
 import { placeHref, queryText, redirectOf, SPACE_ROUTES } from "../routes.ts"
+import { keepLeft, leftAt, restorePlace } from "../places.ts"
 import { pushRecent } from "../shell/store.ts"
 import { currentSpaceOf, setCurrentSpace, spaceState, useSpaces } from "../space-store.ts"
-import { mayLeave } from "../unsaved.ts"
+import { leaveTo, mayLeave } from "../unsaved.ts"
 
 export const OPEN_KINDS = ["file", "fact", "table", "memory", "agent", "key", "request", "space", "person", "profile"] as const
 export type OpenKind = (typeof OPEN_KINDS)[number]
@@ -106,7 +107,7 @@ export const KIND_ROUTES: Readonly<Record<OpenKind, string>> = {
   space: placeHref("settings.spaces"), person: placeHref("settings.team"),
 }
 
-/** Records of the account, not of a Space: on their pages `space=` is a filter of the list, so a link to one names none. */
+/** Records of the account, not of one Space: a link to one names no Space, and its page opens on the Space in view. */
 const ACCOUNT_KINDS: ReadonlySet<OpenKind> = new Set(["agent", "key", "request"])
 
 /** The address of a record on its own page, in a Space. */
@@ -118,7 +119,7 @@ export function recordHref(ref: OpenRef, spaceId: string | undefined): string {
 /**
  * A verb's address with the filters of the list it was started from: a form opened on the page in view (`do=correct`)
  * keeps the status, the text and the view, so the list beside it is still the one the person was working through.
- * An address on another page, or in another Space, is returned as it is.
+ * An address on another page, or in another Space, is returned as it is; one that names no Space stays in this one.
  */
 export function withFilters(href: string, current: { readonly pathname: string; readonly search: string }): string {
   const at = href.indexOf("#")
@@ -128,7 +129,7 @@ export function withFilters(href: string, current: { readonly pathname: string; 
   if (route !== current.pathname) return href
   const next = new URLSearchParams(mark < 0 ? "" : address.slice(mark + 1))
   const now = new URLSearchParams(current.search)
-  if (next.get("space") !== now.get("space")) return href
+  if (next.has("space") && next.get("space") !== now.get("space")) return href
   const record: readonly string[] = [...RECORD_PARAMS, ...PANEL_PARAMS]
   for (const [name, value] of now) if (!record.includes(name) && !next.has(name)) next.append(name, value)
   return `${route}${queryText(next)}${hash}`
@@ -139,6 +140,48 @@ export function spaceHref(route: string | undefined, spaceId: string): string {
   const page = route !== undefined && SPACE_ROUTES.has(route) ? route : "/"
   return `${page}${queryText(new URLSearchParams({ space: spaceId }))}`
 }
+
+/**
+ * What an address says of one Space only: the open record, a folder, a topic, a run. It does not go along to another
+ * Space; the page, the view, the filters and a typed question do.
+ */
+const SPACE_OWN: readonly string[] = [...RECORD_PARAMS, ...PANEL_PARAMS, "path", "topic", "entity", "run", "compare", "spaces", "scope"]
+/** Of those, the ones a return does not bring back: a form, a panel, and the choice to see every Space. */
+const NOT_BACK: readonly string[] = ["do", "diff", ...PANEL_PARAMS, "compare", "spaces", "scope", "space"]
+
+/** The address that shows this page in another Space, as it was left there when it is filtered in the same way. */
+export function switchHref(route: string | undefined, spaceId: string, at: { readonly pathname: string; readonly search: string }): string {
+  if (route === undefined || !SPACE_ROUTES.has(route) || at.pathname !== route) return spaceHref(route, spaceId)
+  const now = new URLSearchParams(at.search)
+  const carried = new URLSearchParams([...now].filter(([name]) => name !== "space" && !SPACE_OWN.includes(name)))
+  const back = leftAt(route, spaceId, carried.toString())
+  return `${route}${queryText(new URLSearchParams([["space", spaceId], ...carried, ...back.map(([name, value]) => [name, value] as [string, string])]))}`
+}
+
+/**
+ * Shows another Space on the page in view. A page of the account stays as it is: only the Space of the frame changes.
+ * Unsaved text is asked about first, with the name of the Space.
+ */
+export function switchSpace(route: string | undefined, spaceId: string): void {
+  if (route !== undefined && !SPACE_ROUTES.has(route)) {
+    const apply = () => { setCurrentSpace(spaceId) }
+    if (mayLeave(apply, { space: spaceId })) apply()
+    return
+  }
+  const href = switchHref(route, spaceId, location)
+  const now = new URLSearchParams(location.search)
+  const from = now.get("space") ?? spaceState().currentId
+  const own = [...now].filter(([name]) => SPACE_OWN.includes(name) && !NOT_BACK.includes(name))
+  const filters = new URLSearchParams([...now].filter(([name]) => name !== "space" && !SPACE_OWN.includes(name))).toString()
+  const apply = () => {
+    if (route !== undefined && from !== undefined) keepLeft(route, from, filters, own)
+    if (navigateTo(href)) restorePlace(href)
+  }
+  if (mayLeave(apply, { space: spaceId })) apply()
+}
+
+/** Whether the address asks for every Space, on a page that can show them (`ScopeSwitch.tsx`). */
+export const asksAll = (params: URLSearchParams): boolean => params.get("scope") === "all"
 
 function subscribe(listener: () => void): () => void {
   addEventListener("popstate", listener)
@@ -169,12 +212,12 @@ export function setAddress(patch: Readonly<Record<string, string | undefined>>, 
   const now = new URLSearchParams(location.search)
   const next = patched(now, patch)
   if (next.toString() === now.toString()) return
+  const href = `${location.pathname}${queryText(next)}${location.hash}`
   const apply = () => {
-    const href = `${location.pathname}${queryText(next)}${location.hash}`
     if (opt.replace === true) replaceAddress(href)
     else navigateTo(href)
   }
-  if (GUARDED.some((name) => next.get(name) !== now.get(name)) && !mayLeave(apply)) return
+  if (GUARDED.some((name) => next.get(name) !== now.get(name)) && !mayLeave(apply, leaveTo(href, location.href))) return
   apply()
 }
 
@@ -194,7 +237,7 @@ export function followLink(href: string): void {
     if (leaves) scrollTo(0, 0)
   }
   const guarded = leaves || GUARDED.some((name) => url.searchParams.get(name) !== now.get(name))
-  if (guarded && !mayLeave(apply)) return
+  if (guarded && !mayLeave(apply, leaveTo(url.href, location.href))) return
   apply()
 }
 

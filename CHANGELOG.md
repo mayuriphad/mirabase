@@ -25,6 +25,15 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Added
 
+- Connect agent now offers Streamable HTTP setup for unlisted clients, local stdio options and a separate
+  API key form. The installer supports Antigravity browser sign-in and can print manual setup without editing files.
+  A missing target Space requires a new selection before the console issues a key.
+
+- The console can copy setup instructions for one agent without copying an API key. Connection checks use the
+  read-only identity endpoint. Members can opt in to saving decisions for a specific project and Space.
+- The MCP installer adds a Mirabase skill for Codex and Claude Code. It preserves existing skills and supports
+  `--no-skills`, project scope and dry runs.
+
 - `@mirabase/opencode` (`integrations/js/opencode/`, in development, #423): an OpenCode plugin that gives every
   session a short, cited context pack from the repository's Space when its first prompt arrives. It waits for the pack
   at most 3 seconds and goes on without it when Mirabase is slow or refuses the key. Saving sessions comes next.
@@ -34,6 +43,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   (list, create, find by external ID) resources, and a Space picker that loads the key's Spaces from `/v2/spaces` and,
   with a filter, reads on to later pages (#226).
 - Go SDK: `Entries.Diff` and `Files.Diff` compare two versions of a file (`VersionDiff`).
+- Examples: the `examples/open-multi-agent` store is also tested as an Open Multi-Agent `RunStore` in CI, with the
+  framework's own contract tests and two processes that race for the leases of 100 runs.
 - Examples: `examples/concurrent-edits` replays two writers editing one task list with plain writes, then with
   `If-Match`, and checks whether a task was lost. It uses no model.
 - Python integrations: the unpublished `mirabase-agent-framework` package recalls context from a pinned Space before Microsoft Agent Framework calls the model.
@@ -49,6 +60,24 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Changed
 
+- Console: Agents and Reviews follow the Space chosen in the sidebar. Agents lists what reaches that Space, with its
+  access there, and says when it reaches other Spaces too; the counts, filters and folder map use the same rows, and a
+  new key or connection starts on that Space.
+  **All Spaces** on either page (`scope=all` in the address) shows the whole account, including keys without a Space.
+  Links such as `/agents?space=<id>` keep working. Two browser tabs can stay on different Spaces.
+- MCP: `mira.memory.list` leaves out `group_id` and `sources` of a distilled memory that is alone in its group, where both
+  only repeated its `id` and `entry_id`. A memory that shares its group keeps them, and `GET /v2/memories` is unchanged.
+- Console: new API keys are read-only and limited to the current Space unless you choose otherwise. This applies to **New API key**, **Connect agent** (including keys for your own code) and a member's first key. Before, New API key started with read and write access, and a member's key reached every Space the member could see. The **Read** choice now grants `knowledge:read` only; cited answers (`knowledge:answer`) come with **Read and write** or a custom choice. Existing keys are unchanged.
+- Console: a new or rotated key starts hidden, and you can copy it while it is hidden. A shown key hides again after 60 seconds, or when you switch tabs or apps.
+- Console: where agents can sign in, **Connect agent** now leads with it. You choose the client, the Space and read-only
+  (the default) or read and write, and copy one prompt that says what to choose on the sign-in page. An API key is one
+  link below. Claude and ChatGPT cannot take a prompt, so there the panel itself says what to choose. **New API key**
+  points agents to the sign-in. On a deployment without sign-in the key stays the way.
+- Console: the setup prompts are shorter and hold only the steps of the chosen client. They download the Mirabase skill
+  for Codex and Claude Code from a fixed commit instead of carrying its text, and keep a skill that is already there.
+- Console: while it waits, the panel says whether it waits for a sign-in or for the first request with a key. Then it
+  names the client that connected and, for a sign-in, what it may do, when the API reports them.
+- Console: the Memory page reads replaced, rejected and other past memories only when a view needs them.
 - Console: the agent prompts run the installer of 0.12.0, `npx -y @mirabase/mcp@0.12.0 install` (it was 0.11.8).
 - `mirabase-hermes`: cloned, copied, or imported profiles keep memory off and send nothing until given a Space (#424).
 - The Compose files and the all-in-one image's default engine name the published 0.12.0 engine image by digest, and
@@ -58,6 +87,106 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 - XLSX import: a number format that scales by thousands is applied. A cell of 1234567 in the format `#,##0,"K"` reads
   `1,235K`, as in Excel; it read `1,234,567,K`. Reprocess a file that is already imported to correct its text.
+- Memory: a raised digit is no longer read as a plain one when statements are compared, so "10⁶ units" and "106 units"
+  are two memories. They were listed as one, and forgetting one also forgot the other.
+- A forgotten memory whose entry was purged by another route (the entry or its Space was purged, or a newer wording was
+  erased) is no longer reported as overdue forever (`memory.forgotten_retention_failed` with `not_found`, then
+  `memory.forgotten_retention_overdue` on every run). After the retention the worker erases what the forget still hides
+  and closes the record once nothing of it is left. Until now that text stayed in the database with nothing able to read,
+  restore or erase it: the facts a correction had closed, copies of the sentence from other entries, older wordings, and a
+  fact another entry also quotes. Forgets whose own row was already gone were not even counted; the first run after the
+  upgrade erases those past the retention too. On this path an entry whose purge has not completed keeps the record open. The erase also
+  no longer depends on the Space owner or the person who forgot still existing or still being allowed to erase.
+- Forgetting a memory that dreaming had merged and then purging its entry no longer brings the merged fact back into
+  effect.
+- Console: what you type is no longer lost. A correction, a new memory, a note and the text of a file stay in the tab
+  (`sessionStorage`, for the signed-in principal only) until they are saved or thrown away: after a refused save, a lost
+  connection, an ended session or a reload. When a memory or a file changed meanwhile, its text now stands beside yours.
+  Leaving unsaved text is asked about in one way everywhere, and the question names what is lost and where the move goes.
+  The forms of a Space and of its members hold the page in the same way, without keeping a copy in the tab.
+  A new Space refused in the Space switcher keeps its name there, with the reason.
+- Console: a decision reads `Confirming` until the server has answered, then `Confirmed`. When a run of several stops
+  part-way, the notice says how many were done.
+- Console: another Space keeps the page, the view, the filters and the question, also on the pages of the account. Back,
+  Forward and a return to a Space show the page where it was left.
+- Console: Select all ticks every row of the list, also those that were not loaded yet, and `To review` lists every
+  memory to review. After a run that stops part-way the rest stay ticked.
+- Console: the panel of a record comes from the right and goes back there, from where it is when it is interrupted. With
+  reduced motion it only fades.
+- Console: long lists scroll with the mouse wheel and with a finger. The rows of the memory list below the first screen could
+  only be reached with the keyboard.
+- Console: a file that somebody else changes while it is open no longer shows its earlier version as the current one.
+  The console asks the engine which version is current and moves the text, the label and the processing state together.
+  Selected or scrolled text, an older version opened on purpose and text typed in the editor stay, with a link to the
+  newer version. Typed text also stays when the file is deleted meanwhile. The source chain no longer calls a proposal
+  the current version.
+- Console: the counts beside Agents, Reviews, Files and Memory in the sidebar, and what Home asks for, are of the
+  current Space. A Space with few failed files or memories to review no longer shows a partial count because other
+  Spaces fill the first page of the account's list.
+- Console: Agents no longer says that a key without a Space limit reaches every Space when its holder is a member of none
+  of the listed ones. An administrator's key was always described so, but the engine lets it into a Space only as the
+  owner or a member.
+- Console: the links from Home to keys that expire, and a key prefix pasted into search, also find keys that agents use.
+- MCP: a connection that can use no Space is told so. `mira_list_spaces` answered only `No Spaces.`, and `mira.whoami`
+  called the library empty. Both now return the hint `no_spaces`: the sign-in or key was accepted, and the user can ask the
+  owner of the Space for access or connect with the account that has it. A `query` that matches none of the connection's
+  Spaces says that instead, and a list that could not be read is an error, not an empty list. `spaces` and `truncated` are
+  unchanged.
+- MCP: the `query` of `mira_list_spaces` also finds a Space by its whole id. An agent that was given the id got an empty list,
+  even with access to that Space.
+- Console: setting an agent up with an API key now works as the prompt describes.
+  - The panel and the prompt give a hidden-input command that keeps the key only if it starts with `mb_`. They say to
+    start the agent again from that terminal, because a running client cannot read a variable set later, and that a new
+    terminal needs the key again.
+  - The panel of a new key names one variable for it, `MIRABASE_AUTH_` and the key's ID, in its prompt, terminal
+    commands and code samples. Before, a second agent's key replaced the first one's. The local stdio adapter still reads
+    only `MIRABASE_AGENT_AUTH`, and the prompt says how to pass the key on to it.
+  - With **Replace key**, or when the agent was set up with an older prompt, the agent's entry names another variable. The
+    prompt has the agent say so and, once you agree, change only that reference.
+  - The prompt and the curl sample check the key without putting it in a process's arguments.
+  - Claude Code with a key gets a `claude mcp add` command that stores the variable's name. The pinned installer prints
+    a command that would write the key itself into the arguments and the configuration.
+  - The panel shows the key's ID, which the prompt asks to compare, and lets you choose the client, so the prompt holds
+    only that client's steps. The prompt no longer mentions an installer where there is none.
+  - Copying the prompt after the key brings back the warning before the panel closes: the key is no longer on the
+    clipboard.
+  - The browser sign-in instructions name the Space as the approval page lists it. On Mirabase Cloud, sign-in comes
+    first and an API key is the fallback.
+- Forgetting an account memory that was corrected also erases the older wordings it replaced. Before, they stayed stored
+  and could still be read by their id. If another write holds one of them, the request answers `409 conflict` and forgets
+  nothing. Undo is unchanged: it withdraws the correction and brings the previous wording back. Older wordings of
+  memories forgotten before this version are not erased by it.
+- A file hidden by its newer version before its memories were extracted now gets them when it becomes visible again,
+  because the newer file was deleted, purged, moved or rewritten, or turned out to be another document. Before, search
+  found the file but no memory ever came from it. A version whose memories were already extracted is not sent to the
+  model again, and forgotten memories stay forgotten. Files that became visible before this version are not extracted
+  by it.
+- MCP: an error about wrong arguments names the missing and the unknown keys together, with the key to use instead: `task`
+  where a call to `mira.context` sent `query`, `space_ids` where it sent `space_id`. Before, it named only the first problem.
+- MCP: when a precondition fails, the text of `mira.files.write`, `mira.files.edit`, `mira.files.delete` and
+  `mira.files.revert` speaks of `if_match` and `create_only` instead of HTTP headers. A `create_only` write to an existing
+  file says to read the file and write again with `if_match`. The error envelope in `_meta` and REST are unchanged.
+- MCP: a search that found nothing after the caller chose `fast` says that fast matches words only and that standard also
+  searches by meaning. It used to say that meaning search was not available.
+- Console: an agent that uses a key you named yourself is listed under its client's name, such as Claude Code, with the
+  key's name beside it.
+- Console: the lanes of the Agents page follow a person's current access. An agent of a person removed from the Space is
+  no longer drawn as reading and writing there, and one of a viewer is drawn as reading only.
+- Console: when a change needs a recent sign-in, the message no longer speaks only of showing a key.
+- Console: several connections of one client by the same person are one line on the Agents page. The line opens to each
+  connection, with its own access, last use and end, and each can be revoked alone.
+- Opening one memory, the list of forgotten memories, the topics on the knowledge map and the entity list no longer time
+  out in Spaces with many facts. Like the memory list, they now read facts in bulk. If finding the other sources of one
+  memory still takes too long, the memory is returned without `group_id` and `sources` instead of failing.
+- Console: a memory you just confirmed stays readable. Only rejected memories are struck through.
+- Knowledge fact lists avoid a query plan that could time out after a large import. Grouping visible facts no
+  longer looks up claim dates and superseded memories for every fact in the Space.
+- Console: Home loads files and memories independently. When one list times out, the other stays visible, the message names what could not be read, and Retry reads it again. A failed check no longer looks like an empty Space or like nothing to review.
+- Console: when the memory list times out, the Memory page says so and offers Retry. A page that failed to load no longer stops another status from loading.
+- Console: the Memory page shows memories without waiting for the file list. When the files cannot be read, the memories stay visible, one line says that some source paths are missing, and Retry reads only the files again.
+- `GET /v2/memories` no longer runs into its 5-second limit (`504 deadline_exceeded`) in accounts with tens of thousands
+  of distilled memories. The query could compare every memory with every entry; its time now grows with the number of
+  memories. The results are the same. The list of forgotten memories (`status=forgotten`) is read as before.
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
@@ -92,6 +221,11 @@ Template for each release. Keep the headings in this order and leave out the emp
   files keep their old text until their content changes or they are reprocessed with
   `POST /v2/entries/{entry_id}/reprocess`, which can make model calls (see
   [Upgrading](docs/self-hosting.md#upgrading)).
+
+### Security
+
+- Images: the engine image has musl 1.2.5-r25 and the all-in-one image sqlite-libs 3.54.1-r2 (CVE-2026-154739,
+  CVE-2026-154740), the revisions Alpine 3.23 serves now.
 
 ## [0.12.0] - 2026-12-26
 

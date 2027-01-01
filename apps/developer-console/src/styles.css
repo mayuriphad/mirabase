@@ -503,6 +503,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .code pre { margin: 0; padding: 16px 18px; overflow-x: auto; font-size: 0.8125rem; line-height: 1.8; white-space: pre; }
 .code pre:focus-visible { outline-offset: -2px; }
 .code-wrap pre { word-break: break-all; white-space: pre-wrap; }
+/* Printing can start before the browser commits a beforeprint state update. */
+@media print {
+  .reveal .code, .x-con-secret-box { display: none !important; }
+}
 .copy { min-inline-size: 5.5em; border-color: var(--line-strong); background: var(--surface); }
 .copy[data-state="copied"] { border-color: var(--ink); background: var(--ink); color: var(--bg); }
 .copy[data-state="failed"] { border-color: var(--danger); color: var(--danger); }
@@ -1448,6 +1452,9 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 }
 .editor-text:focus { outline: 1px solid var(--ink); outline-offset: -1px; }
 .editor-actions { align-items: center; flex-wrap: wrap; }
+.editor-current { display: flex; flex-direction: column; gap: 6px; }
+.editor-label { margin: 0; font: 400 10.5px/1.4 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.editor-now { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); font: 0.8125rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Reading a file (file-preview.tsx): in place of the list, like the editor. */
 .preview { display: flex; flex-direction: column; gap: 12px; min-width: 0; }

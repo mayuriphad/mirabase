@@ -4,7 +4,7 @@ import type { AuthContext } from "../../access/auth/index.js"
 import { routeOf } from "../../contracts/console-links.js"
 import { COMPACT_HEADER } from "../../recall/context-router/compact-render.js"
 import type { AgentGuideEdition, LibraryCounts } from "./agent-guide.js"
-import { HINT_PREFIX, makeHint, renderHintLine } from "./agent-guide.js"
+import { HINT_PREFIX, makeHint, noSpacesHint, renderHintLine, tryAsking } from "./agent-guide.js"
 import { developerMcpTool, keptPreview } from "./developer-tools.js"
 import { leanMcpTool } from "./lean-tools.js"
 import type { CloudMcpResourceContext } from "./resource-bridge.js"
@@ -79,6 +79,81 @@ describe("mira_search with a memory view", () => {
   })
 })
 
+describe("a connection that can use no Space", () => {
+  const SPACES = "/v2/spaces"
+  const none: Routes = { [SPACES]: () => ({ data: [] }) }
+  const limitedAuth = (): AuthContext => {
+    const base = auth()
+    return { ...base, api_key: { ...base.api_key, allowed_space_ids: ["col_chosen"] } } as unknown as AuthContext
+  }
+  const whoami = async (ctx: CloudMcpResourceContext): Promise<Record<string, unknown> | undefined> => {
+    const tool = developerMcpTool("mira.whoami", LANES)
+    if (tool === undefined) throw new Error("mira.whoami")
+    return (await tool.call(ctx, {}, PROTOCOL) as unknown as { result: Result }).result.structuredContent
+  }
+  const who: Routes = { "/v2/whoami": () => ({ tenant_id: "t", principal: { id: "p" }, effective_capabilities: ["knowledge:read"] }) }
+
+  test.each([{}, { query: "col_named" }])("the list says the connection works, what the person can do, and that the agent stops (%j)", async (args) => {
+    const result = await run("mira_list_spaces", args, context(none, ZERO))
+    expect(result.structured).toEqual({ spaces: [], truncated: false, hint: noSpacesHint(false) })
+    expect(result.lines).toHaveLength(2)
+    expect(result.lines[0]).toBe(renderHintLine(noSpacesHint(false)))
+    expect(result.lines[1]).toContain("The sign-in or key works, but this connection can use no Space here.")
+    expect(result.lines[1]).toContain("do not switch accounts, create a Space or retry unless the user asks")
+    // Neither confirms nor denies the Space that was asked for.
+    expect(result.text).not.toContain("col_named")
+    expect(result.lines[1]).toContain("does not tell whether a Space the user named exists")
+  })
+
+  test("a connection limited to chosen Spaces is told that another one has to be chosen", async () => {
+    const result = await run("mira_list_spaces", {}, context(none, ZERO, limitedAuth()))
+    expect(hintOf(result.lines[0]).say).toEqual(noSpacesHint(true).say)
+    expect(noSpacesHint(true).say.en).toContain("connect again and choose it")
+    expect(noSpacesHint(false).say.en).not.toContain("connect again")
+  })
+
+  test("blocked writes stay in the structured result", async () => {
+    const result = await run("mira_list_spaces", {}, context(none, ZERO, auth({ blocked: "connection_read_only" })))
+    expect(result.structured).toMatchObject({ spaces: [], writes_blocked: "connection_read_only", hint: { code: "no_spaces" } })
+  })
+
+  test("a query that matches nothing says so, and does not say there are no Spaces", async () => {
+    const some: Routes = { [SPACES]: () => ({ data: [{ id: "col_a", name: "Plain", access_role: "owner", is_default: true }] }) }
+    const result = await run("mira_list_spaces", { query: "zzz" }, context(some, ZERO))
+    expect(result.text).toBe("No Space matches this query (searched the 1 this connection can use). Call mira_list_spaces without query to see them.")
+    expect(result.structured).toEqual({ spaces: [], truncated: false })
+  })
+
+  test("a Space is found by its whole id, and part of an id matches nothing", async () => {
+    const some: Routes = { [SPACES]: () => ({ data: [
+      { id: "col_abc123", name: "Plain", access_role: "editor", is_default: false }, { id: "col_other", name: "Other", access_role: "owner", is_default: true },
+    ] }) }
+    for (const query of ["col_abc123", " COL_ABC123 "]) {
+      const result = await run("mira_list_spaces", { query }, context(some, ZERO))
+      expect(result.structured).toMatchObject({ spaces: [{ id: "col_abc123" }] })
+    }
+    expect((await run("mira_list_spaces", { query: "col_" }, context(some, ZERO))).structured).toEqual({ spaces: [], truncated: false })
+  })
+
+  test("a list that could not be read is a failure, not an empty list", async () => {
+    const call = async (routes: Routes) => JSON.stringify(await leanMcpTool("mira_list_spaces", LANES)?.call(context(routes, ZERO), {}, PROTOCOL))
+    const refused = await call({})
+    expect(refused).toContain("\"isError\":true")
+    const malformed = await call({ [SPACES]: () => ({}) })
+    expect(malformed).toContain("\"error\":")
+    for (const text of [refused, malformed]) expect(text).not.toMatch(/no_spaces|No Spaces/u)
+  })
+
+  test("mira.whoami says it too, instead of calling the library empty; with a Space, or an unread list, it does not", async () => {
+    const asked = (hasSpaces: boolean | undefined, authContext = auth()) => whoami({ ...context(who, ZERO, authContext), hasSpaces: async () => hasSpaces })
+    expect(await asked(false)).toMatchObject({ principal: { id: "p" }, hint: noSpacesHint(false) })
+    expect(await asked(false, auth({ capabilities: ["knowledge:read"] }))).toMatchObject({ hint: { code: "no_spaces" } })
+    expect(await asked(false, limitedAuth())).toMatchObject({ hint: noSpacesHint(true) })
+    expect(await asked(true)).toMatchObject({ hint: { code: "getting_started" } })
+    expect(await asked(undefined)).toMatchObject({ hint: { code: "getting_started" } })
+  })
+})
+
 describe("mira_list_spaces", () => {
   const spaces = (names: readonly string[]): Routes => ({
     "/v2/spaces": () => ({ data: names.map((name, index) => ({ id: `spc_${String(index)}`, name, access_role: "owner", is_default: index === 0, external_id: name })) }),
@@ -133,9 +208,42 @@ describe("mira_list_spaces", () => {
   test("the getting-started hint stays within its token share and says the positioning once", async () => {
     const result = await run("mira_list_spaces", {}, context(spaces(["Plain"]), { ...ZERO, items: 4 }))
     const line = result.lines[0] ?? ""
-    // 821 characters with the first-run save/find pair in the try-asking lines (it was under 700 before them).
     expect(line.length).toBeLessThan(850)
     expect(line.split("Mirabase is your memory").length - 1).toBe(1)
+  })
+
+  test("a write-capable key with viewer access only gets read-only questions", async () => {
+    const routes: Routes = {
+      "/v2/spaces": ({ method }) => {
+        expect(method).toBe("GET")
+        return { data: [{ id: "col_team", name: "Team", access_role: "viewer" }] }
+      },
+    }
+    const result = await run("mira_list_spaces", {}, context(routes, ZERO))
+    expect(result.structured).toMatchObject({
+      spaces: [{ name: "Team", writable_tools: [] }],
+      hint: { data: { empty: true, try_asking: tryAsking(new Set(["list"]), true) } },
+    })
+    expect(result.text).toContain("viewer, read only")
+  })
+
+  test("an account write block overrides write capabilities in both setup tools", async () => {
+    const blocked = auth({ capabilities: ["knowledge:read", "knowledge:write", "memory:confirm"], blocked: "account_writes_disabled" })
+    const expected = { code: "writes_disabled", data: { try_asking: tryAsking(new Set(["list"]), true) } }
+    const lean = await run("mira_list_spaces", {}, context(spaces(["Plain"]), ZERO, blocked))
+    expect(lean.structured).toMatchObject({ spaces: [{ writable_tools: [] }], hint: expected })
+
+    const tool = developerMcpTool("mira.whoami", LANES)
+    if (tool === undefined) throw new Error("mira.whoami")
+    const routes: Routes = {
+      "/v2/whoami": ({ method }) => {
+        expect(method).toBe("GET")
+        return { tenant_id: "t", principal: { display_name: "Review" }, effective_capabilities: ["knowledge:read"] }
+      },
+    }
+    const response = await tool.call(context(routes, ZERO, blocked), {}, PROTOCOL)
+    const result = (response as unknown as { result: Result }).result
+    expect(result.structuredContent).toMatchObject({ principal: { display_name: "Review" }, hint: expected })
   })
 
   test("writes blocked for a connection that was granted them name the switch to turn on, not a reconnect", async () => {
@@ -251,5 +359,47 @@ describe("mira.context on the full catalog", () => {
   test("a standing Memory: view with nothing found for the query still says it was a miss", async () => {
     const lines = await contextOf({ rendered: { text: `${COMPACT_HEADER}\n\nMemory:\n- Prefers short answers.` }, memory_view: memoryView }, { ...ZERO, items: 2 })
     expect(hintOf(lines[0]).code).toBe("not_found")
+  })
+})
+
+describe("a miss of a search by words only", () => {
+  const empty: Routes = { "/v2/retrieval/context": () => ({ pack_id: "p1", items: [], rendered: { text: COMPACT_HEADER } }) }
+  const CHOSEN = "The fast search matches words only; the standard one also searches by meaning."
+  const UNAVAILABLE = "Only word matching ran; meaning search was not available."
+  const full = async (args: Record<string, unknown>): Promise<string> => {
+    const response = await developerMcpTool("mira.context", LANES)?.call(context(empty, { ...ZERO, items: 2 }), { task: "zzzz", ...args }, PROTOCOL)
+    return (response as unknown as { result: Result }).result.content[0]?.text ?? ""
+  }
+
+  test("mira.context: tier fast suggests standard; standard says neither", async () => {
+    expect(await full({ tier: "fast" })).toContain(CHOSEN)
+    expect(await full({ tier: "fast" })).not.toContain(UNAVAILABLE)
+    for (const args of [{}, { tier: "standard" }]) {
+      expect(await full(args)).toContain("Nothing stored matches this.")
+      expect(await full(args)).not.toMatch(/words only|word matching/u)
+    }
+  })
+
+  test("mira_search: mode fast suggests standard; auto whose standard pass was refused still says meaning search was not available", async () => {
+    expect((await run("mira_search", { query: "zzzz", mode: "fast" }, context(empty, { ...ZERO, items: 2 }))).text).toContain(CHOSEN)
+    const refusesStandard: Routes = { "/v2/retrieval/context": (init) => (JSON.parse(init.body ?? "{}") as { tier: string }).tier === "standard" ? null : { pack_id: "p1", items: [] } }
+    const auto = (await run("mira_search", { query: "zzzz" }, context(refusesStandard, { ...ZERO, items: 2 }))).text
+    expect(auto).toContain(UNAVAILABLE)
+    expect(auto).not.toContain(CHOSEN)
+  })
+})
+
+describe("mira.memory.list with groups", () => {
+  test("a group of one leaves out what repeats id and entry_id; a shared group keeps it", async () => {
+    const base = { space_id: "s", scope: "project", kind: "decision", status: "confirmed", pinned: false }
+    const alone = { ...base, id: "distill:a", entry_id: "ent_a", text: "A", group_id: "distill:a", sources: [{ memory_id: "distill:a", entry_id: "ent_a" }] }
+    const shared = { ...base, id: "distill:b", entry_id: "ent_b", text: "B", group_id: "distill:b", sources: [{ memory_id: "distill:b", entry_id: "ent_b" }, { memory_id: "distill:c", entry_id: "ent_c" }] }
+    const written = { ...base, id: "ent_d", entry_id: "ent_d", text: "D" }
+    const routes: Routes = { "/v2/memories": () => ({ data: [alone, shared, written], next_cursor: "n" }) }
+    const response = await developerMcpTool("mira.memory.list", LANES)?.call(context(routes, ZERO), {}, PROTOCOL)
+    const result = (response as unknown as { result: Result }).result
+    const { group_id: _group, sources: _sources, ...short } = alone
+    expect(JSON.parse(result.content[0]?.text ?? "")).toEqual({ notice: expect.any(String), data: [short, shared, written], next_cursor: "n" })
+    expect(result.structuredContent).toEqual(JSON.parse(result.content[0]?.text ?? ""))
   })
 })
